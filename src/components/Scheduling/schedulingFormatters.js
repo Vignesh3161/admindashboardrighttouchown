@@ -712,13 +712,13 @@ export const getBookingTypeMeta = (booking) => {
   const scheduledMeta = {
     key: "scheduled",
     label: "Scheduled",
-    color: "gray",
+    color: "purple",
     description: "Booked for a future time slot",
   };
   const instantMeta = {
     key: "instant",
     label: "Instant",
-    color: "teal",
+    color: "cyan",
     description: "Technician matching starts immediately",
   };
 
@@ -778,6 +778,119 @@ export const getBookingTypeMeta = (booking) => {
 /**
  * Normalize broadcast wave counts for consistent tracking across views.
  */
+export const unwrapSchedulingPayload = (response) => {
+  if (!response || typeof response !== "object") return {};
+
+  let body = response;
+  if (Object.prototype.hasOwnProperty.call(response, "data")) {
+    if (response.data == null) return {};
+    body = response.data;
+  }
+
+  if (!body || typeof body !== "object") return {};
+  if (body.result !== undefined && body.result !== null) return body.result;
+  if (body.data !== undefined && body.data !== null) return body.data;
+  return body;
+};
+
+export const getTechnicianCandidateId = (candidate) =>
+  candidate?.technicianId || candidate?._id || candidate?.id || "";
+
+const candidateDistanceValue = (candidate) => {
+  if (
+    candidate?.distanceKm === null ||
+    candidate?.distanceKm === undefined ||
+    candidate?.distanceKm === ""
+  ) {
+    return Infinity;
+  }
+  const distance = Number(candidate.distanceKm);
+  return Number.isFinite(distance) ? distance : Infinity;
+};
+
+const sortCandidatesByDistance = (a, b) => {
+  const aDistance = candidateDistanceValue(a);
+  const bDistance = candidateDistanceValue(b);
+  if (aDistance === bDistance) return 0;
+  return aDistance < bDistance ? -1 : 1;
+};
+
+const normalizeCandidateList = (list, currentTechnicianId) => {
+  const currentId = String(currentTechnicianId || "");
+  const seen = new Set();
+
+  return (Array.isArray(list) ? list : [])
+    .filter((candidate) => candidate && typeof candidate === "object")
+    .map((candidate) => {
+      const candidateId = String(getTechnicianCandidateId(candidate) || "");
+      return candidateId ? { ...candidate, technicianId: candidateId } : null;
+    })
+    .filter((candidate) => {
+      if (!candidate) return false;
+      if (currentId && candidate.technicianId === currentId) return false;
+      if (seen.has(candidate.technicianId)) return false;
+      seen.add(candidate.technicianId);
+      return true;
+    })
+    .sort(sortCandidatesByDistance);
+};
+
+/**
+ * Check if a candidate technician is strictly within the serviceable radius.
+ * Excludes technicians with explicit radius disqualifications or distance exceeding radius.
+ */
+export const isTechnicianWithinRadius = (candidate) => {
+  if (!candidate || typeof candidate !== "object") return false;
+  const reasons = Array.isArray(candidate.reasons) ? candidate.reasons : [];
+  const hasRadiusViolation = reasons.some((r) => {
+    const s = String(r || "").toUpperCase();
+    return (
+      s === "RADIUS_EXCEEDED" ||
+      s === "TECHNICIAN_OUTSIDE_RADIUS" ||
+      s === "OUTSIDE_SERVICE_RADIUS" ||
+      s.includes("RADIUS_EXCEEDED") ||
+      s.includes("OUTSIDE_RADIUS")
+    );
+  });
+  if (hasRadiusViolation) return false;
+
+  // Check if distanceKm exceeds configured service radius (default 35km if not specified)
+  if (
+    typeof candidate.distanceKm === "number" &&
+    Number.isFinite(candidate.distanceKm)
+  ) {
+    const maxRadius =
+      typeof candidate.serviceRadiusKm === "number" &&
+      candidate.serviceRadiusKm > 0
+        ? candidate.serviceRadiusKm
+        : 35;
+    if (candidate.distanceKm > maxRadius) return false;
+  }
+  return true;
+};
+
+export const normalizeEligibleTechniciansResponse = (
+  response,
+  currentTechnicianId = "",
+  options = { radiusOnly: true }
+) => {
+  const payload = unwrapSchedulingPayload(response);
+  const eligible = normalizeCandidateList(payload?.eligible, currentTechnicianId);
+  const ineligible = normalizeCandidateList(
+    payload?.ineligible,
+    currentTechnicianId
+  );
+
+  if (options?.radiusOnly !== false) {
+    return {
+      eligible: eligible.filter(isTechnicianWithinRadius),
+      ineligible: ineligible.filter(isTechnicianWithinRadius),
+    };
+  }
+
+  return { eligible, ineligible };
+};
+
 export const getBroadcastSummary = (broadcastAudit) => {
   const candidates =
     broadcastAudit?.candidates ||

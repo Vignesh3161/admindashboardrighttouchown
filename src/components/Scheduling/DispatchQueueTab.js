@@ -52,7 +52,7 @@ import {
   FaInfoCircle,
 } from "react-icons/fa";
 import { MdRefresh } from "react-icons/md";
-import { useAppToast } from "components/feedback";
+import { useAppToast, ErrorState } from "components/feedback";
 import StatusBadge from "components/common/StatusBadge";
 import { TableSkeleton } from "components/common";
 import TablePagination from "components/common/TablePagination";
@@ -84,6 +84,7 @@ export default function DispatchQueueTab({
   const [queueTab, setQueueTab] = useState(0); // 0: Pending, 1: Failed
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(null);
   const [actionLoadingId, setActionLoadingId] = useState(null);
   const [confirmAction, setConfirmAction] = useState("");
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
@@ -111,30 +112,49 @@ export default function DispatchQueueTab({
 
   const loadQueue = useCallback(async () => {
     setLoading(true);
-    const isPending = queueTab === 0;
-    const params = { page, limit };
-    if (isPending) params.status = "all"; // return both pending and inflight
+    setLoadError(null);
+    try {
+      const isPending = queueTab === 0;
+      const params = { page, limit };
+      if (isPending) params.status = "all"; // return both pending and inflight
 
-    const fn = isPending ? getDispatchPending : getDispatchFailed;
-    const { data, error } = await fn(params);
-    setLoading(false);
+      const fn = isPending ? getDispatchPending : getDispatchFailed;
+      const { data, error } = await fn(params);
 
-    if (error) {
-      toast.error(error, { title: "Failed to load dispatch queue", duration: 3000, isClosable: true });
-      return;
-    }
-
-    const res = data?.result ?? data?.data ?? data ?? {};
-    const items = Array.isArray(res) ? res : res?.items ?? res?.jobs ?? res?.rows ?? [];
-    setRows(items);
-    setPagination(
-      res?.pagination ?? {
-        total: items.length,
-        page,
-        limit,
-        totalPages: Math.max(1, Math.ceil(items.length / limit)),
+      if (error) {
+        setLoadError(error);
+        toast.error(error, {
+          title: "Failed to load dispatch queue",
+          duration: 3000,
+          isClosable: true,
+        });
+        return;
       }
-    );
+
+      const res = data?.result ?? data?.data ?? data ?? {};
+      const items = Array.isArray(res)
+        ? res
+        : res?.items ?? res?.jobs ?? res?.rows ?? [];
+      setRows(items);
+      setPagination(
+        res?.pagination ?? {
+          total: items.length,
+          page,
+          limit,
+          totalPages: Math.max(1, Math.ceil(items.length / limit)),
+        }
+      );
+    } catch (err) {
+      console.error("loadQueue error:", err);
+      setLoadError(err);
+      toast.error(err, {
+        title: "Failed to load dispatch queue",
+        duration: 3000,
+        isClosable: true,
+      });
+    } finally {
+      setLoading(false);
+    }
   }, [queueTab, page, limit, toast]);
 
   useEffect(() => {
@@ -378,6 +398,15 @@ export default function DispatchQueueTab({
               {loading ? (
                 <Box py={4}>
                   <TableSkeleton rows={6} columns={6} />
+                </Box>
+              ) : loadError && filteredRows.length === 0 ? (
+                <Box py={8}>
+                  <ErrorState
+                    error={loadError}
+                    title="Failed to load dispatch queue"
+                    onRetry={loadQueue}
+                    retryLabel="Reload Queue"
+                  />
                 </Box>
               ) : filteredRows.length === 0 ? (
                 <Center py={16}>

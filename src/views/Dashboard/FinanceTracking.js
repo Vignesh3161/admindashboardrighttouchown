@@ -15,7 +15,6 @@ import {
   Heading,
   Text,
   IconButton,
-  Spinner,
   Badge,
   Center,
   VStack,
@@ -43,7 +42,9 @@ import RefreshButton from "components/common/RefreshButton";
 import StatusBadge from "components/common/StatusBadge";
 import { TableSkeleton } from "components/common";
 import TransactionDetailDrawer from "components/Finance/TransactionDetailDrawer";
+import { resolveLedgerPenaltyRupees } from "components/TechnicianPayouts/payoutPenalty";
 
+import { safeJsonParse } from "utils/jsonUtils";
 import {
   FaChevronLeft,
   FaChevronRight,
@@ -239,7 +240,7 @@ export default function FinanceTracking() {
 
   // Auth gate check
   useEffect(() => {
-    const storedUser = JSON.parse(localStorage.getItem("user") || "null");
+    const storedUser = safeJsonParse(localStorage.getItem("user"));
     const role = storedUser?.role?.toLowerCase();
     if (!storedUser || (role !== "owner" && role !== "admin" && role !== "super admin")) {
       toast({
@@ -397,7 +398,7 @@ export default function FinanceTracking() {
 
       if (activeTab === 0) {
         filename = `finance_breakdown_${new Date().toISOString().slice(0, 10)}.csv`;
-        const headers = ["Booking ID", "Service", "Technician", "Service Amount", "GST", "Tip", "Commission", "Tech Payable", "Total", "Payment Status", "Settlement", "Date"];
+        const headers = ["Booking ID", "Service", "Technician", "Service Amount (ex-GST)", "GST (included)", "Tip", "Commission", "Tech Payable", "Total", "Payment Status", "Settlement", "Date"];
         const rows = breakdown.map((item) => [
           item.bookingId || item._id || "",
           `"${(item.service || item.serviceName || "").replace(/"/g, '""')}"`,
@@ -726,12 +727,12 @@ export default function FinanceTracking() {
 
               <Box p={3} bg={isDark ? "gray.800" : "gray.50"} borderRadius="12px">
                 <Text fontSize="2xs" color="gray.500" fontWeight="700" textTransform="uppercase">
-                  GST / Taxes
+                  GST Included / Taxes
                 </Text>
                 <Text fontSize="sm" fontWeight="800" color="orange.600" mt={0.5}>
                   {formatCurrency(summary?.summary?.totalGst)}
                 </Text>
-                <Text fontSize="3xs" color="gray.400" mt={0.5}>Tax statutory</Text>
+                <Text fontSize="3xs" color="gray.400" mt={0.5}>Included in customer total</Text>
               </Box>
 
               <Box p={3} bg={isDark ? "gray.800" : "gray.50"} borderRadius="12px">
@@ -1748,7 +1749,7 @@ export default function FinanceTracking() {
                     </Box>
 
                     <Box p={3} bg={isDark ? "gray.800" : "gray.50"} borderRadius="12px">
-                      <Text fontSize="3xs" color="gray.500" fontWeight="700" textTransform="uppercase">GST Collected</Text>
+                      <Text fontSize="3xs" color="gray.500" fontWeight="700" textTransform="uppercase">GST Included (Collected)</Text>
                       <Text fontSize="md" fontWeight="800" color="orange.600" mt={0.5}>
                         {formatCurrency(selectedTechDetail.data?.bookings?.gst)}
                       </Text>
@@ -1816,7 +1817,7 @@ export default function FinanceTracking() {
                     <Box p={3} bg={isDark ? "gray.800" : "red.50"} borderRadius="12px" border="1px solid" borderColor={isDark ? "transparent" : "red.200"}>
                       <Text fontSize="3xs" color="red.700" fontWeight="700" textTransform="uppercase">Penalties Deducted</Text>
                       <Text fontSize="md" fontWeight="800" color="red.600" mt={0.5}>
-                        {formatCurrency(selectedTechDetail.data?.ledger?.penalties)}
+                        {formatCurrency(resolveLedgerPenaltyRupees(selectedTechDetail.data?.ledger?.penalties))}
                       </Text>
                     </Box>
 

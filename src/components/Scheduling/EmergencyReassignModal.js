@@ -1,5 +1,5 @@
 // src/components/Scheduling/EmergencyReassignModal.js
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Modal,
   ModalOverlay,
@@ -23,19 +23,66 @@ import {
   Skeleton,
   Alert,
   AlertIcon,
+  Collapse,
+  SimpleGrid,
+  Input,
+  InputGroup,
+  InputLeftElement,
+  InputRightElement,
+  IconButton,
   useColorMode,
 } from "@chakra-ui/react";
 import {
   FaUserTimes,
-  FaUserCheck,
   FaExclamationTriangle,
   FaRoute,
   FaPhoneAlt,
   FaCalendarAlt,
+  FaMapMarkerAlt,
+  FaChevronDown,
+  FaChevronUp,
+  FaRedo,
+  FaSearch,
+  FaTimes,
 } from "react-icons/fa";
 import { useAppToast } from "components/feedback";
 import { getEligibleTechnicians, reassignScheduledPoolJob } from "api/scheduling";
-import { formatFriendlyDateTime } from "./schedulingFormatters";
+import {
+  formatFriendlyAddress,
+  formatFriendlyDateTime,
+  getBookingTechnicianInfo,
+  normalizeEligibleTechniciansResponse,
+  isTechnicianWithinRadius,
+} from "./schedulingFormatters";
+
+const REASON_COLOR_SCHEMES = {
+  SLOT_CONFLICT: "red",
+  ACTIVE_JOB_IN_PROGRESS: "blue",
+  TECHNICIAN_OUTSIDE_RADIUS: "orange",
+  RADIUS_EXCEEDED: "orange",
+  ZONE_PERMISSION_DENIED: "purple",
+  DISTRICT_PERMISSION_DENIED: "purple",
+  SERVICE_SKILL_MISSING: "gray",
+  TECHNICIAN_NOT_VERIFIED: "yellow",
+  GPS_STALE: "gray",
+  MISSING_LOCATION: "gray",
+};
+
+const getReasonColorScheme = (reason) => {
+  const key = String(reason || "").toUpperCase();
+  if (REASON_COLOR_SCHEMES[key]) return REASON_COLOR_SCHEMES[key];
+  if (key.includes("SLOT") || key.includes("CONFLICT")) return "red";
+  if (key.includes("RADIUS") || key.includes("RANGE")) return "orange";
+  if (key.includes("PERMISSION") || key.includes("ZONE")) return "purple";
+  if (key.includes("ACTIVE") || key.includes("BUSY")) return "blue";
+  return "gray";
+};
+
+const formatReason = (reason) =>
+  String(reason || "")
+    .replace(/_/g, " ")
+    .toLowerCase()
+    .replace(/\b\w/g, (character) => character.toUpperCase());
 
 export default function EmergencyReassignModal({
   isOpen,
@@ -49,43 +96,132 @@ export default function EmergencyReassignModal({
 
   const [loadingCandidates, setLoadingCandidates] = useState(true);
   const [candidates, setCandidates] = useState([]);
+  const [ineligibleCandidates, setIneligibleCandidates] = useState([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showUnavailable, setShowUnavailable] = useState(false);
   const [selectedTechId, setSelectedTechId] = useState("");
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   const bookingId = booking?._id || booking?.id || "";
+  const currentTechInfo = getBookingTechnicianInfo(booking);
+  const rawCurrentTech =
+    booking?.technicianId ||
+    booking?.assignedTechnician ||
+    booking?.technician ||
+    null;
+  const currentTechId = String(
+    currentTechInfo?.id ||
+      (typeof rawCurrentTech === "string" ? rawCurrentTech : "") ||
+      rawCurrentTech?._id ||
+      rawCurrentTech?.technicianId ||
+      rawCurrentTech?.id ||
+      ""
+  );
 
   const fetchCandidates = useCallback(async () => {
-    if (!bookingId) return;
+    if (!bookingId) {
+      setCandidates([]);
+      setIneligibleCandidates([]);
+      setError("Booking details are unavailable. Close and reopen this dialog.");
+      setLoadingCandidates(false);
+      return;
+    }
+
     try {
       setLoadingCandidates(true);
       setError("");
-      const res = await getEligibleTechnicians(bookingId);
-      const eligible = res?.result?.eligible || res?.eligible || [];
-      setCandidates(eligible);
-      if (eligible.length > 0 && !selectedTechId) {
-        setSelectedTechId(eligible[0].technicianId || eligible[0]._id || eligible[0].id || "");
+      const { data, error: requestError } = await getEligibleTechnicians(
+        bookingId
+      );
+
+      if (requestError) {
+        setCandidates([]);
+        setIneligibleCandidates([]);
+        setError(requestError);
+        return;
       }
+
+      const { eligible, ineligible } = normalizeEligibleTechniciansResponse(
+        data,
+        currentTechId,
+        { radiusOnly: true }
+      );
+
+      const radiusEligible = (eligible || []).filter(isTechnicianWithinRadius);
+      const radiusIneligible = (ineligible || []).filter(isTechnicianWithinRadius);
+
+      setCandidates(radiusEligible);
+      setIneligibleCandidates(radiusIneligible);
+      if (radiusEligible.length === 0 && radiusIneligible.length > 0) {
+        setShowUnavailable(true);
+      }
+      setSelectedTechId((previousId) => {
+        if (
+          previousId &&
+          radiusEligible.some((tech) => tech.technicianId === previousId)
+        ) {
+          return previousId;
+        }
+        return radiusEligible[0]?.technicianId || "";
+      });
     } catch (err) {
       console.error("fetchCandidates error:", err);
+      setCandidates([]);
+      setIneligibleCandidates([]);
       setError(err?.message || "Failed to load replacement technicians.");
     } finally {
       setLoadingCandidates(false);
     }
-  }, [bookingId, selectedTechId]);
+  }, [bookingId, currentTechId]);
 
   useEffect(() => {
     if (isOpen && bookingId) {
-      fetchCandidates();
-      setReason("");
-    } else {
-      setCandidates([]);
       setSelectedTechId("");
       setReason("");
+      setSearchQuery("");
+      setShowUnavailable(false);
+      fetchCandidates();
+    } else {
+      setCandidates([]);
+      setIneligibleCandidates([]);
+      setSelectedTechId("");
+      setReason("");
+      setSearchQuery("");
+      setShowUnavailable(false);
       setError("");
+      setLoadingCandidates(false);
     }
   }, [isOpen, bookingId, fetchCandidates]);
+
+  // Filter candidates by live search query (name or phone)
+  const filteredCandidates = useMemo(() => {
+    if (!searchQuery.trim()) return candidates;
+    const q = searchQuery.trim().toLowerCase();
+    return candidates.filter((tech) => {
+      const name = String(tech.name || "").toLowerCase();
+      const phone = String(tech.mobile || tech.phone || "").toLowerCase();
+      return name.includes(q) || phone.includes(q);
+    });
+  }, [candidates, searchQuery]);
+
+  const filteredIneligible = useMemo(() => {
+    if (!searchQuery.trim()) return ineligibleCandidates;
+    const q = searchQuery.trim().toLowerCase();
+    return ineligibleCandidates.filter((tech) => {
+      const name = String(tech.name || "").toLowerCase();
+      const phone = String(tech.mobile || tech.phone || "").toLowerCase();
+      return name.includes(q) || phone.includes(q);
+    });
+  }, [ineligibleCandidates, searchQuery]);
+
+  // Auto-expand unavailable candidates section when user is searching and matches exist
+  useEffect(() => {
+    if (searchQuery.trim() && filteredIneligible.length > 0) {
+      setShowUnavailable(true);
+    }
+  }, [searchQuery, filteredIneligible.length]);
 
   const handleExecuteSwap = async () => {
     if (!bookingId) return;
@@ -106,10 +242,11 @@ export default function EmergencyReassignModal({
 
     try {
       setSubmitting(true);
-      await reassignScheduledPoolJob(bookingId, {
+      const { error: swapError } = await reassignScheduledPoolJob(bookingId, {
         toTechnicianId: selectedTechId,
         reason: reason.trim(),
       });
+      if (swapError) throw new Error(swapError);
 
       toast({
         title: "Technician Swap Completed",
@@ -123,10 +260,9 @@ export default function EmergencyReassignModal({
       onClose();
     } catch (err) {
       console.error("handleExecuteSwap error:", err);
-      toast({
+      toast.error(err, {
         title: "Reassignment Failed",
         description: err?.message || "Could not reassign this booking.",
-        status: "error",
         duration: 4000,
         isClosable: true,
       });
@@ -135,21 +271,21 @@ export default function EmergencyReassignModal({
     }
   };
 
-  const currentTech =
-    booking?.technicianId ||
-    booking?.assignedTechnician ||
-    booking?.technician ||
-    null;
-
-  const currentTechName =
-    typeof currentTech === "object"
-      ? `${currentTech?.fname || currentTech?.name || "Assigned Tech"}`
-      : "Current Technician";
+  const currentTechName = currentTechInfo?.name || "Current Technician";
+  const currentTechPhone = currentTechInfo?.phone || "";
 
   const slotLabel = booking?.slotLabel || "Appointment Slot";
   const scheduledDate = booking?.scheduledAt
     ? formatFriendlyDateTime(booking.scheduledAt)
     : "";
+  const serviceName =
+    booking?.serviceId?.serviceName ||
+    booking?.serviceName ||
+    booking?.serviceSnapshot?.serviceName ||
+    "Scheduled service";
+  const serviceAddress = formatFriendlyAddress(
+    booking?.address || booking?.addressSnapshot
+  );
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="xl" scrollBehavior="inside">
@@ -176,7 +312,6 @@ export default function EmergencyReassignModal({
         <ModalCloseButton top={4} right={4} />
 
         <ModalBody pt={1} pb={4}>
-          {/* Current Tech Card */}
           <Box
             p={3}
             mb={4}
@@ -195,6 +330,11 @@ export default function EmergencyReassignModal({
                   <Text fontSize="sm" fontWeight="800" color={isDark ? "white" : "red.800"}>
                     {currentTechName}
                   </Text>
+                  {currentTechPhone && (
+                    <Text fontSize="2xs" color={isDark ? "red.200" : "red.600"}>
+                      {currentTechPhone}
+                    </Text>
+                  )}
                 </Box>
               </HStack>
               <Badge colorScheme="red" fontSize="2xs">
@@ -203,22 +343,117 @@ export default function EmergencyReassignModal({
             </Flex>
           </Box>
 
+          <Box
+            p={3}
+            mb={4}
+            borderRadius="10px"
+            bg={isDark ? "gray.800" : "gray.50"}
+            border="1px solid"
+            borderColor={isDark ? "gray.700" : "gray.200"}
+          >
+            <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2.5}>
+              <HStack align="flex-start" spacing={2}>
+                <Icon as={FaCalendarAlt} color="teal.500" mt={0.5} />
+                <Box minW={0}>
+                  <Text
+                    fontSize="2xs"
+                    fontWeight="700"
+                    color="gray.500"
+                    textTransform="uppercase"
+                  >
+                    Service & Slot
+                  </Text>
+                  <Text fontSize="xs" fontWeight="700" noOfLines={1}>
+                    {serviceName}
+                  </Text>
+                  <Text fontSize="2xs" color="gray.500">
+                    {scheduledDate || slotLabel}
+                  </Text>
+                </Box>
+              </HStack>
+              <HStack align="flex-start" spacing={2}>
+                <Icon as={FaMapMarkerAlt} color="orange.500" mt={0.5} />
+                <Box minW={0}>
+                  <Text
+                    fontSize="2xs"
+                    fontWeight="700"
+                    color="gray.500"
+                    textTransform="uppercase"
+                  >
+                    Surrounding Area
+                  </Text>
+                  <Text fontSize="2xs" color="gray.500" noOfLines={2}>
+                    {serviceAddress}
+                  </Text>
+                </Box>
+              </HStack>
+            </SimpleGrid>
+          </Box>
+
           {error && (
             <Alert status="error" borderRadius="8px" mb={3} fontSize="xs">
               <AlertIcon />
-              {error}
+              <Box flex="1">{error}</Box>
+              <Button
+                size="xs"
+                variant="ghost"
+                leftIcon={<FaRedo />}
+                onClick={fetchCandidates}
+              >
+                Retry
+              </Button>
             </Alert>
           )}
 
-          {/* Select Replacement Tech */}
-          <Text fontSize="xs" fontWeight="700" color={isDark ? "gray.300" : "gray.700"} mb={2}>
-            Select Replacement Technician:
-          </Text>
+          {/* 1. Interactive Search Bar */}
+          {!loadingCandidates && (candidates.length > 0 || ineligibleCandidates.length > 0 || searchQuery) && (
+            <Box mb={3}>
+              <InputGroup size="sm">
+                <InputLeftElement pointerEvents="none">
+                  <Icon as={FaSearch} color="gray.400" boxSize={3.5} />
+                </InputLeftElement>
+                <Input
+                  placeholder="Search technician by name or phone number..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  borderRadius="8px"
+                  bg={isDark ? "gray.800" : "white"}
+                  fontSize="xs"
+                />
+                {searchQuery && (
+                  <InputRightElement>
+                    <IconButton
+                      size="xs"
+                      icon={<FaTimes size={10} />}
+                      variant="ghost"
+                      onClick={() => setSearchQuery("")}
+                      aria-label="Clear search"
+                    />
+                  </InputRightElement>
+                )}
+              </InputGroup>
+            </Box>
+          )}
+
+          {/* 2. Candidate List Header (when candidates exist) */}
+          {!loadingCandidates && candidates.length > 0 && (
+            <Flex justify="space-between" align="center" mb={2} gap={2}>
+              <Text fontSize="xs" fontWeight="700" color={isDark ? "gray.300" : "gray.700"}>
+                Select Replacement Technician:
+              </Text>
+              <Badge colorScheme="teal" variant="subtle" fontSize="2xs" borderRadius="full" px={2}>
+                {searchQuery.trim()
+                  ? `${filteredCandidates.length} of ${candidates.length} within radius`
+                  : `${candidates.length} available within radius`}
+              </Badge>
+            </Flex>
+          )}
 
           {loadingCandidates ? (
             <VStack spacing={2} align="stretch" mb={4}>
-              <Skeleton h="48px" borderRadius="8px" />
-              <Skeleton h="48px" borderRadius="8px" />
+              <Skeleton h="52px" borderRadius="8px" />
+              <Skeleton h="52px" borderRadius="8px" />
+              <Skeleton h="52px" borderRadius="8px" />
             </VStack>
           ) : candidates.length === 0 ? (
             <Box
@@ -231,17 +466,53 @@ export default function EmergencyReassignModal({
             >
               <Icon as={FaExclamationTriangle} color="orange.400" mb={1} />
               <Text fontSize="xs" fontWeight="700">
-                No Eligible Replacement Technicians Available
+                {ineligibleCandidates.length > 0
+                  ? "No Available Replacements Right Now"
+                  : "No Technicians Found Within Radius"}
               </Text>
               <Text fontSize="2xs" color="gray.500">
-                No other verified technicians have an open slot at {slotLabel}.
+                {ineligibleCandidates.length > 0
+                  ? "Technicians within service radius are listed below with reasons they cannot take this slot."
+                  : "No technicians within serviceable radius were found for this booking."}
               </Text>
+              <Button
+                mt={2}
+                size="xs"
+                variant="outline"
+                leftIcon={<FaRedo />}
+                onClick={fetchCandidates}
+              >
+                Refresh
+              </Button>
+            </Box>
+          ) : filteredCandidates.length === 0 ? (
+            <Box
+              p={4}
+              mb={4}
+              textAlign="center"
+              borderRadius="8px"
+              bg={isDark ? "gray.800" : "gray.50"}
+              border="1px dashed"
+              borderColor="gray.300"
+            >
+              <Text fontSize="xs" color="gray.500">
+                No available technicians match "{searchQuery}".
+              </Text>
+              <Button
+                size="2xs"
+                mt={1.5}
+                variant="link"
+                colorScheme="teal"
+                onClick={() => setSearchQuery("")}
+              >
+                Clear search filter
+              </Button>
             </Box>
           ) : (
             <RadioGroup value={selectedTechId} onChange={setSelectedTechId} mb={4}>
               <VStack spacing={2} align="stretch" maxH="220px" overflowY="auto">
-                {candidates.map((tech) => {
-                  const techId = tech.technicianId || tech._id || tech.id;
+                {filteredCandidates.map((tech) => {
+                  const techId = tech.technicianId;
                   const isSelected = selectedTechId === techId;
 
                   return (
@@ -254,25 +525,43 @@ export default function EmergencyReassignModal({
                       bg={isSelected ? (isDark ? "teal.900" : "teal.50") : isDark ? "gray.800" : "white"}
                       align="center"
                       justify="space-between"
+                      gap={2}
                       cursor="pointer"
                       onClick={() => setSelectedTechId(techId)}
                     >
-                      <HStack spacing={3}>
+                      <HStack spacing={3} minW={0}>
                         <Radio value={techId} colorScheme="teal" />
                         <Avatar size="xs" name={tech.name || "Tech"} />
-                        <Box>
-                          <Text fontSize="xs" fontWeight="700">
+                        <Box minW={0}>
+                          <Text fontSize="xs" fontWeight="700" noOfLines={1}>
                             {tech.name || "Technician"}
                           </Text>
-                          <HStack spacing={2} fontSize="2xs" color="gray.500">
-                            {tech.mobile && <Text>{tech.mobile}</Text>}
-                            {typeof tech.distanceKm === "number" && (
-                              <Text color="teal.600">{tech.distanceKm.toFixed(1)} km away</Text>
+                          <HStack
+                            spacing={2}
+                            fontSize="2xs"
+                            color="gray.500"
+                            flexWrap="wrap"
+                          >
+                            {tech.mobile && (
+                              <HStack spacing={1}>
+                                <Icon as={FaPhoneAlt} boxSize={2.5} />
+                                <Text>{tech.mobile}</Text>
+                              </HStack>
                             )}
+                            {typeof tech.distanceKm === "number" && (
+                              <HStack spacing={1} color="teal.600" fontWeight="600">
+                                <Icon as={FaRoute} boxSize={2.5} />
+                                <Text>{tech.distanceKm.toFixed(1)} km away</Text>
+                              </HStack>
+                            )}
+                            {typeof tech.activeJobsCount === "number" &&
+                              tech.activeJobsCount > 0 && (
+                                <Text>{tech.activeJobsCount} scheduled</Text>
+                              )}
                           </HStack>
                         </Box>
                       </HStack>
-                      <Badge colorScheme="green" fontSize="2xs">
+                      <Badge colorScheme="green" fontSize="2xs" flexShrink={0}>
                         Available
                       </Badge>
                     </Flex>
@@ -280,6 +569,84 @@ export default function EmergencyReassignModal({
                 })}
               </VStack>
             </RadioGroup>
+          )}
+
+          {!loadingCandidates && filteredIneligible.length > 0 && (
+            <Box mb={4}>
+              <Button
+                size="xs"
+                variant="ghost"
+                colorScheme="orange"
+                px={1}
+                rightIcon={
+                  <Icon as={showUnavailable ? FaChevronUp : FaChevronDown} />
+                }
+                onClick={() => setShowUnavailable((value) => !value)}
+              >
+                Within radius but unavailable ({filteredIneligible.length})
+              </Button>
+              <Collapse in={showUnavailable} animateOpacity>
+                <VStack spacing={2} align="stretch" mt={2} maxH="200px" overflowY="auto">
+                  {filteredIneligible.map((tech) => {
+                    const techId = tech.technicianId;
+                    const reasons = Array.isArray(tech.reasons)
+                      ? tech.reasons
+                      : [];
+
+                    return (
+                      <Box
+                        key={techId}
+                        p={2.5}
+                        borderRadius="8px"
+                        border="1px solid"
+                        borderColor={isDark ? "gray.700" : "gray.200"}
+                        bg={isDark ? "gray.800" : "gray.50"}
+                      >
+                        <Flex justify="space-between" align="center" gap={2}>
+                          <HStack spacing={2.5} minW={0}>
+                            <Avatar size="xs" name={tech.name || "Tech"} />
+                            <Box minW={0}>
+                              <Text fontSize="xs" fontWeight="700" noOfLines={1}>
+                                {tech.name || "Technician"}
+                              </Text>
+                              <HStack
+                                spacing={2}
+                                fontSize="2xs"
+                                color="gray.500"
+                                flexWrap="wrap"
+                              >
+                                {tech.mobile && <Text>{tech.mobile}</Text>}
+                                {typeof tech.distanceKm === "number" && (
+                                  <Text>{tech.distanceKm.toFixed(1)} km away</Text>
+                                )}
+                              </HStack>
+                            </Box>
+                          </HStack>
+                          <Badge colorScheme="orange" fontSize="2xs" flexShrink={0}>
+                            Unavailable
+                          </Badge>
+                        </Flex>
+                        {reasons.length > 0 && (
+                          <HStack spacing={1} flexWrap="wrap" mt={1.5} pl={8}>
+                            {reasons.map((reason) => (
+                              <Badge
+                                key={reason}
+                                colorScheme={getReasonColorScheme(reason)}
+                                fontSize="2xs"
+                                borderRadius="sm"
+                                px={1.5}
+                              >
+                                {formatReason(reason)}
+                              </Badge>
+                            ))}
+                          </HStack>
+                        )}
+                      </Box>
+                    );
+                  })}
+                </VStack>
+              </Collapse>
+            </Box>
           )}
 
           {/* Reassignment Reason */}

@@ -16,7 +16,6 @@ import {
   SimpleGrid,
   Icon,
   Badge,
-  Spinner,
   Center,
   FormControl,
   FormLabel,
@@ -34,6 +33,7 @@ import {
   Divider,
   Tag,
   TagLabel,
+  Tooltip,
   useColorMode,
 } from "@chakra-ui/react";
 import {
@@ -45,10 +45,11 @@ import {
   FaSave,
   FaSlidersH,
   FaSun,
+  FaTimes,
 } from "react-icons/fa";
 import { MdRefresh } from "react-icons/md";
 import { useAppToast } from "components/feedback";
-import { FormSkeleton } from "components/common";
+import { FormSkeleton, KpiCard, FormSection } from "components/common";
 import ConfirmActionModal from "components/common/ConfirmActionModal";
 import {
   getScheduleSlotSettings,
@@ -58,11 +59,11 @@ import {
 
 // Preset configurations for convenience
 const PRESET_WINDOWS = [
-  { label: "Standard (09:00 - 21:00, 4 Slots)", start: 9, end: 21, count: 4 },
-  { label: "Early Bird (08:00 - 20:00, 4 Slots)", start: 8, end: 20, count: 4 },
-  { label: "High Density (09:00 - 21:00, 6 Slots)", start: 9, end: 21, count: 6 },
-  { label: "Extended Day (08:00 - 22:00, 7 Slots)", start: 8, end: 22, count: 7 },
-  { label: "Compact Afternoon (10:00 - 18:00, 4 Slots)", start: 10, end: 18, count: 4 },
+  { label: "Standard (09:00 – 21:00, 4 Slots)", start: 9, end: 21, count: 4 },
+  { label: "Early Bird (08:00 – 20:00, 4 Slots)", start: 8, end: 20, count: 4 },
+  { label: "High Density (09:00 – 21:00, 6 Slots)", start: 9, end: 21, count: 6 },
+  { label: "Extended Day (08:00 – 22:00, 7 Slots)", start: 8, end: 22, count: 7 },
+  { label: "Compact (10:00 – 18:00, 4 Slots)", start: 10, end: 18, count: 4 },
 ];
 
 const PRESET_DAYS = [
@@ -72,6 +73,13 @@ const PRESET_DAYS = [
   { label: "14 Days (2 Weeks)", value: 14 },
   { label: "30 Days (1 Month)", value: 30 },
 ];
+
+const PERIOD_HEX = {
+  teal: "#0D9488",
+  orange: "#DD6B20",
+  purple: "#805AD5",
+  gray: "#4A5568",
+};
 
 // Helper: Format hour number (0-23) to 12-hour AM/PM label
 const formatHourLabel = (h) => {
@@ -152,17 +160,31 @@ export default function ScheduleSlotSettingsTab() {
     const sCount = Number(slotCount);
     const sDays = Number(scheduleDays);
 
-    const isValidHours = Number.isInteger(sH) && Number.isInteger(eH) && sH >= 0 && sH <= 22 && eH >= 1 && eH <= 23 && eH > sH;
+    const isValidHours =
+      Number.isInteger(sH) &&
+      Number.isInteger(eH) &&
+      sH >= 0 &&
+      sH <= 22 &&
+      eH >= 1 &&
+      eH <= 23 &&
+      eH > sH;
     const windowHours = isValidHours ? eH - sH : 0;
     const windowMinutes = windowHours * 60;
 
     const isValidSlotCount = Number.isInteger(sCount) && sCount >= 1 && sCount <= 12;
-    const isEvenDivision = isValidSlotCount && windowMinutes > 0 && windowMinutes % sCount === 0;
-    const slotDurationMinutes = isValidSlotCount && isEvenDivision ? windowMinutes / sCount : 0;
+    const isEvenDivision =
+      isValidSlotCount && windowMinutes > 0 && windowMinutes % sCount === 0;
+    const slotDurationMinutes =
+      isValidSlotCount && isEvenDivision ? windowMinutes / sCount : 0;
     const isMinDuration = slotDurationMinutes >= 30;
     const isValidDays = Number.isInteger(sDays) && sDays >= 1 && sDays <= 30;
 
-    const isValid = isValidHours && isValidSlotCount && isEvenDivision && isMinDuration && isValidDays;
+    const isValid =
+      isValidHours &&
+      isValidSlotCount &&
+      isEvenDivision &&
+      isMinDuration &&
+      isValidDays;
 
     let errorReason = "";
     if (!isValidHours) {
@@ -210,7 +232,6 @@ export default function ScheduleSlotSettingsTab() {
       const endTime = `${pad(endH)}:${pad(endM)}`;
       const label = `${format12Time(startH, startM)} – ${format12Time(endH, endM)}`;
 
-      // Friendly time period
       let period = "Day";
       let periodColor = "blue";
       if (startH < 12) {
@@ -227,6 +248,9 @@ export default function ScheduleSlotSettingsTab() {
         periodColor = "gray";
       }
 
+      const startPercent = (startMin / (24 * 60)) * 100;
+      const widthPercent = (slotDurationMinutes / (24 * 60)) * 100;
+
       slots.push({
         index: i + 1,
         startTime,
@@ -235,6 +259,8 @@ export default function ScheduleSlotSettingsTab() {
         durationMinutes: slotDurationMinutes,
         period,
         periodColor,
+        startPercent,
+        widthPercent,
       });
     }
     return slots;
@@ -251,8 +277,15 @@ export default function ScheduleSlotSettingsTab() {
       d.setDate(now.getDate() + i);
       const isToday = i === 0;
       const isTomorrow = i === 1;
-      const weekday = isToday ? "Today" : isTomorrow ? "Tomorrow" : d.toLocaleDateString("en-IN", { weekday: "short" });
-      const dateText = d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+      const weekday = isToday
+        ? "Today"
+        : isTomorrow
+        ? "Tomorrow"
+        : d.toLocaleDateString("en-IN", { weekday: "short" });
+      const dateText = d.toLocaleDateString("en-IN", {
+        day: "numeric",
+        month: "short",
+      });
       const isoDate = d.toISOString().split("T")[0];
 
       days.push({
@@ -266,6 +299,13 @@ export default function ScheduleSlotSettingsTab() {
     return days;
   }, [scheduleDays]);
 
+  // Keep selected preview day within range if scheduleDays shrinks
+  useEffect(() => {
+    if (selectedPreviewDayIndex >= previewDays.length) {
+      setSelectedPreviewDayIndex(0);
+    }
+  }, [previewDays.length, selectedPreviewDayIndex]);
+
   // Detect whether form has unsaved modifications
   const isDirty = useMemo(() => {
     if (!serverConfig) return false;
@@ -276,6 +316,19 @@ export default function ScheduleSlotSettingsTab() {
       slotCount !== Number(serverConfig.slotCount)
     );
   }, [serverConfig, scheduleDays, windowStartHour, windowEndHour, slotCount]);
+
+  // Discard local unsaved changes back to saved serverConfig
+  const handleDiscardLocalChanges = () => {
+    if (!serverConfig) return;
+    if (serverConfig.scheduleDays != null)
+      setScheduleDays(Number(serverConfig.scheduleDays));
+    if (serverConfig.windowStartHour != null)
+      setWindowStartHour(Number(serverConfig.windowStartHour));
+    if (serverConfig.windowEndHour != null)
+      setWindowEndHour(Number(serverConfig.windowEndHour));
+    if (serverConfig.slotCount != null)
+      setSlotCount(Number(serverConfig.slotCount));
+  };
 
   // Save updated config
   const handleSaveConfig = async () => {
@@ -338,7 +391,12 @@ export default function ScheduleSlotSettingsTab() {
     }
 
     const res = data?.result ?? data?.data ?? data ?? {};
-    const cfg = res.config || { scheduleDays: 5, windowStartHour: 9, windowEndHour: 21, slotCount: 4 };
+    const cfg = res.config || {
+      scheduleDays: 5,
+      windowStartHour: 9,
+      windowEndHour: 21,
+      slotCount: 4,
+    };
     setServerConfig(cfg);
     if (res.preview) setServerPreview(res.preview);
 
@@ -349,7 +407,8 @@ export default function ScheduleSlotSettingsTab() {
 
     toast({
       title: "Restored Default Slot Settings",
-      description: "Reset to 5 bookable days, 09:00 - 21:00 operating window, and 4 slots.",
+      description:
+        "Reset to 5 bookable days, 09:00 - 21:00 operating window, and 4 slots.",
       status: "info",
       duration: 3000,
       isClosable: true,
@@ -381,41 +440,59 @@ export default function ScheduleSlotSettingsTab() {
         gap={4}
         mb={5}
       >
-        <Box>
-          <HStack spacing={2.5}>
-            <Flex
-              w="36px"
-              h="36px"
-              borderRadius="10px"
-              bg="teal.50"
-              color="teal.600"
-              align="center"
-              justify="center"
-            >
-              <Icon as={FaClock} boxSize={4} />
-            </Flex>
-            <Box>
-              <HStack spacing={2}>
-                <Text fontSize="lg" fontWeight="900" letterSpacing="-0.3px">
-                  Global Schedule Slot Settings
-                </Text>
-                {isDirty && (
-                  <Badge colorScheme="orange" variant="solid" fontSize="3xs" px={2} borderRadius="full">
-                    Unsaved changes
-                  </Badge>
-                )}
-              </HStack>
-              <Text fontSize="xs" color="gray.500" mt={0.5}>
-                Configure customer bookable window, daily operating hours, and service slot intervals across all zones.
+        <HStack spacing={3} align="flex-start">
+          <Flex
+            w="40px"
+            h="40px"
+            borderRadius="10px"
+            bg={isDark ? "teal.900" : "teal.50"}
+            color={isDark ? "teal.200" : "teal.600"}
+            align="center"
+            justify="center"
+            flexShrink={0}
+          >
+            <Icon as={FaClock} boxSize={4.5} />
+          </Flex>
+          <Box>
+            <HStack spacing={2} flexWrap="wrap">
+              <Text fontSize="lg" fontWeight="800" letterSpacing="-0.02em">
+                Scheduled Slots Configuration
               </Text>
-            </Box>
-          </HStack>
-        </Box>
+              {isDirty ? (
+                <Badge
+                  colorScheme="orange"
+                  variant="subtle"
+                  fontSize="2xs"
+                  px={2.5}
+                  py={0.5}
+                  borderRadius="full"
+                >
+                  Unsaved changes
+                </Badge>
+              ) : (
+                <Badge
+                  colorScheme="teal"
+                  variant="subtle"
+                  fontSize="2xs"
+                  px={2.5}
+                  py={0.5}
+                  borderRadius="full"
+                >
+                  Synced
+                </Badge>
+              )}
+            </HStack>
+            <Text fontSize="xs" color="gray.500" mt={0.5}>
+              Configure customer advance booking horizon, daily service hours, and equal slot intervals across all zones.
+            </Text>
+          </Box>
+        </HStack>
 
-        <HStack spacing={2.5} flexWrap="wrap">
+        <HStack spacing={2} flexWrap="wrap">
           <Button
             size="sm"
             variant="outline"
+            borderRadius="8px"
             leftIcon={<MdRefresh size={16} />}
             onClick={() => loadSettings(false)}
             isLoading={loading}
@@ -423,518 +500,674 @@ export default function ScheduleSlotSettingsTab() {
             Refresh
           </Button>
 
+          {isDirty && (
+            <Button
+              size="sm"
+              variant="ghost"
+              colorScheme="gray"
+              borderRadius="8px"
+              leftIcon={<FaTimes size={11} />}
+              onClick={handleDiscardLocalChanges}
+            >
+              Discard
+            </Button>
+          )}
+
           <Button
             size="sm"
-            variant="ghost"
+            variant="outline"
             colorScheme="orange"
+            borderRadius="8px"
             leftIcon={<Icon as={FaUndo} boxSize={3} />}
             onClick={() => setIsResetConfirmOpen(true)}
             isLoading={resetting}
           >
-            Reset to defaults
+            Reset defaults
           </Button>
 
           <Button
             size="sm"
             colorScheme="teal"
+            borderRadius="8px"
             leftIcon={<Icon as={FaSave} boxSize={3} />}
             onClick={handleSaveConfig}
             isLoading={saving}
             isDisabled={!validation.isValid || !isDirty}
+            fontWeight="600"
           >
-            Save changes
+            Save Slot Settings
           </Button>
         </HStack>
       </Flex>
 
-      {/* Metric KPI cards */}
-      <SimpleGrid columns={{ base: 1, sm: 2, xl: 4 }} spacing={4} mb={6}>
-        {/* Metric 1: Bookable Days */}
-        <Box
-          p={4}
-          borderRadius="14px"
-          bg={isDark ? "gray.850" : "white"}
-          border="1px solid"
-          borderColor={isDark ? "gray.700" : "gray.200"}
-          boxShadow="sm"
-        >
-          <HStack justify="space-between" align="flex-start" mb={2}>
-            <Text fontSize="2xs" fontWeight="800" color="gray.500" textTransform="uppercase">
-              Bookable Advance Window
-            </Text>
-            <Icon as={FaCalendarAlt} color="teal.500" boxSize={3.5} />
-          </HStack>
-          <Text fontSize="2xl" fontWeight="900" color={isDark ? "teal.200" : "teal.600"}>
-            {scheduleDays} {scheduleDays === 1 ? "Day" : "Days"}
-          </Text>
-          <Text fontSize="2xs" color="gray.500" mt={1}>
-            Customers can book slots up to {scheduleDays} days ahead
-          </Text>
-        </Box>
-
-        {/* Metric 2: Operating Window */}
-        <Box
-          p={4}
-          borderRadius="14px"
-          bg={isDark ? "gray.850" : "white"}
-          border="1px solid"
-          borderColor={isDark ? "gray.700" : "gray.200"}
-          boxShadow="sm"
-        >
-          <HStack justify="space-between" align="flex-start" mb={2}>
-            <Text fontSize="2xs" fontWeight="800" color="gray.500" textTransform="uppercase">
-              Daily Service Window
-            </Text>
-            <Icon as={FaSun} color="orange.400" boxSize={3.5} />
-          </HStack>
-          <Text fontSize="2xl" fontWeight="900" color={isDark ? "orange.200" : "orange.600"}>
-            {format12Time(windowStartHour)} – {format12Time(windowEndHour)}
-          </Text>
-          <Text fontSize="2xs" color="gray.500" mt={1}>
-            {validation.windowHours} hours of active operations per day
-          </Text>
-        </Box>
-
-        {/* Metric 3: Slot Count */}
-        <Box
-          p={4}
-          borderRadius="14px"
-          bg={isDark ? "gray.850" : "white"}
-          border="1px solid"
-          borderColor={isDark ? "gray.700" : "gray.200"}
-          boxShadow="sm"
-        >
-          <HStack justify="space-between" align="flex-start" mb={2}>
-            <Text fontSize="2xs" fontWeight="800" color="gray.500" textTransform="uppercase">
-              Daily Slot Count
-            </Text>
-            <Icon as={FaSlidersH} color="purple.500" boxSize={3.5} />
-          </HStack>
-          <Text fontSize="2xl" fontWeight="900" color={isDark ? "purple.200" : "purple.600"}>
-            {slotCount} {slotCount === 1 ? "Slot" : "Slots"}
-          </Text>
-          <Text fontSize="2xs" color="gray.500" mt={1}>
-            Divided evenly across the {validation.windowHours}-hour window
-          </Text>
-        </Box>
-
-        {/* Metric 4: Slot Duration */}
-        <Box
-          p={4}
-          borderRadius="14px"
-          bg={isDark ? "gray.850" : "white"}
-          border="1px solid"
-          borderColor={isDark ? "gray.700" : "gray.200"}
-          boxShadow="sm"
-        >
-          <HStack justify="space-between" align="flex-start" mb={2}>
-            <Text fontSize="2xs" fontWeight="800" color="gray.500" textTransform="uppercase">
-              Slot Interval Duration
-            </Text>
-            <Icon as={FaClock} color="blue.500" boxSize={3.5} />
-          </HStack>
-          <Text fontSize="2xl" fontWeight="900" color={isDark ? "blue.200" : "blue.600"}>
-            {validation.slotDurationMinutes > 0 ? `${validation.slotDurationMinutes} mins` : "—"}
-          </Text>
-          <Text fontSize="2xs" color="gray.500" mt={1}>
-            {validation.slotDurationMinutes >= 60
-              ? `${(validation.slotDurationMinutes / 60).toFixed(1).replace(".0", "")} hrs per service window`
-              : "Minimum requirement is 30 mins"}
-          </Text>
-        </Box>
+      {/* 4 Uniform Flat KpiCards */}
+      <SimpleGrid columns={{ base: 1, sm: 2, xl: 4 }} spacing={3.5} mb={6}>
+        <KpiCard
+          title="Advance Booking Window"
+          value={`${scheduleDays} ${scheduleDays === 1 ? "Day" : "Days"}`}
+          footnote={`Open up to ${scheduleDays} days ahead`}
+          icon={FaCalendarAlt}
+          iconBg="teal.50"
+          iconColor="teal.600"
+        />
+        <KpiCard
+          title="Daily Service Window"
+          value={`${format12Time(windowStartHour)} – ${format12Time(windowEndHour)}`}
+          footnote={`${validation.windowHours} operating hours/day`}
+          icon={FaSun}
+          iconBg="orange.50"
+          iconColor="orange.600"
+        />
+        <KpiCard
+          title="Daily Slot Count"
+          value={`${slotCount} ${slotCount === 1 ? "Slot" : "Slots"}`}
+          footnote="Equal intervals per day"
+          icon={FaSlidersH}
+          iconBg="purple.50"
+          iconColor="purple.600"
+        />
+        <KpiCard
+          title="Slot Interval Duration"
+          value={
+            validation.slotDurationMinutes > 0
+              ? `${validation.slotDurationMinutes} mins`
+              : "Invalid"
+          }
+          footnote={
+            validation.slotDurationMinutes >= 60
+              ? `${(validation.slotDurationMinutes / 60).toFixed(1).replace(".0", "")} hrs per slot (min 30m)`
+              : "Minimum 30 mins required"
+          }
+          icon={FaClock}
+          iconBg="blue.50"
+          iconColor="blue.600"
+        />
       </SimpleGrid>
 
-      {/* Main Grid: Settings Form & Live Preview */}
-      <SimpleGrid columns={{ base: 1, xl: 12 }} spacing={6}>
-        {/* Left Column: Form Controls (7 cols) */}
+      {/* Visual 24-Hour Operating Window Timeline */}
+      <Box
+        mb={6}
+        p={{ base: 4, md: 5 }}
+        borderRadius="12px"
+        bg={isDark ? "gray.800" : "white"}
+        border="1px solid"
+        borderColor={isDark ? "gray.700" : "gray.200"}
+        boxShadow="0 1px 3px 0 rgba(0, 0, 0, 0.03)"
+      >
+        <Flex justify="space-between" align="center" mb={3} flexWrap="wrap" gap={2}>
+          <Box>
+            <Text fontSize="sm" fontWeight="700">
+              24-Hour Operating Window &amp; Slot Breakdown
+            </Text>
+            <Text fontSize="xs" color="gray.500">
+              Visual timeline showing active appointment windows versus off-hours across a day.
+            </Text>
+          </Box>
+          <HStack spacing={3} fontSize="2xs" color="gray.500" flexWrap="wrap">
+            <HStack spacing={1}>
+              <Box w="10px" h="10px" borderRadius="2px" bg={PERIOD_HEX.teal} />
+              <Text>Morning</Text>
+            </HStack>
+            <HStack spacing={1}>
+              <Box w="10px" h="10px" borderRadius="2px" bg={PERIOD_HEX.orange} />
+              <Text>Afternoon</Text>
+            </HStack>
+            <HStack spacing={1}>
+              <Box w="10px" h="10px" borderRadius="2px" bg={PERIOD_HEX.purple} />
+              <Text>Evening</Text>
+            </HStack>
+            <HStack spacing={1}>
+              <Box w="10px" h="10px" borderRadius="2px" bg={PERIOD_HEX.gray} />
+              <Text>Night</Text>
+            </HStack>
+          </HStack>
+        </Flex>
+
+        {/* Timeline Track */}
         <Box
-          gridColumn={{ xl: "span 7" }}
-          p={{ base: 4, md: 5 }}
-          borderRadius="16px"
-          bg={isDark ? "gray.850" : "white"}
+          position="relative"
+          h="34px"
+          w="100%"
+          borderRadius="8px"
+          bg={isDark ? "gray.900" : "gray.100"}
           border="1px solid"
           borderColor={isDark ? "gray.700" : "gray.200"}
-          boxShadow="sm"
+          overflow="hidden"
         >
-          <Text fontSize="sm" fontWeight="800" mb={1}>
-            Slot Configuration Parameters
-          </Text>
-          <Text fontSize="xs" color="gray.500" mb={4}>
-            Adjust settings below. The live schedule preview will update instantly to reflect your changes.
-          </Text>
-
-          {/* Quick Preset Buttons */}
-          <Box mb={5} p={3} borderRadius="10px" bg={isDark ? "gray.800" : "gray.50"} border="1px dashed" borderColor={isDark ? "gray.700" : "gray.200"}>
-            <Text fontSize="2xs" fontWeight="800" color="gray.500" textTransform="uppercase" mb={2}>
-              Quick Presets:
-            </Text>
-            <Flex wrap="wrap" gap={2}>
-              {PRESET_WINDOWS.map((preset) => {
-                const isActive =
-                  windowStartHour === preset.start &&
-                  windowEndHour === preset.end &&
-                  slotCount === preset.count;
-                return (
-                  <Button
-                    key={preset.label}
-                    size="xs"
-                    variant={isActive ? "solid" : "outline"}
-                    colorScheme={isActive ? "teal" : "gray"}
-                    onClick={() => handleApplyPreset(preset)}
-                    borderRadius="full"
-                    fontWeight="600"
-                  >
-                    {preset.label}
-                  </Button>
-                );
-              })}
-            </Flex>
-          </Box>
-
-          <VStack spacing={5} align="stretch">
-            {/* Setting 1: Bookable Days */}
-            <FormControl>
-              <Flex justify="space-between" align="center" mb={1.5}>
-                <FormLabel fontSize="xs" fontWeight="700" m={0}>
-                  1. Advance Bookable Window (Days)
-                </FormLabel>
-                <Tag size="sm" colorScheme="teal" borderRadius="full">
-                  <TagLabel fontWeight="700">{scheduleDays} Days</TagLabel>
-                </Tag>
-              </Flex>
-              <FormHelperText fontSize="2xs" color="gray.500" mb={2}>
-                Number of future days customers can view and book in the mobile app (Range: 1 – 30 days).
-              </FormHelperText>
-
-              <HStack spacing={3}>
-                <Slider
-                  min={1}
-                  max={30}
-                  step={1}
-                  value={scheduleDays}
-                  onChange={(val) => setScheduleDays(val)}
-                  focusThumbOnChange={false}
-                  colorScheme="teal"
-                  flex="1"
-                >
-                  <SliderTrack>
-                    <SliderFilledTrack />
-                  </SliderTrack>
-                  <SliderThumb boxSize={4} />
-                </Slider>
-
-                <NumberInput
-                  size="sm"
-                  maxW="85px"
-                  min={1}
-                  max={30}
-                  value={scheduleDays}
-                  onChange={(_, val) => !isNaN(val) && setScheduleDays(val)}
-                >
-                  <NumberInputField textAlign="center" fontWeight="700" />
-                  <NumberInputStepper>
-                    <NumberIncrementStepper />
-                    <NumberDecrementStepper />
-                  </NumberInputStepper>
-                </NumberInput>
-              </HStack>
-
-              {/* Day presets */}
-              <HStack spacing={1.5} mt={2} flexWrap="wrap">
-                {PRESET_DAYS.map((p) => (
-                  <Button
-                    key={p.label}
-                    size="2xs"
-                    variant={scheduleDays === p.value ? "solid" : "ghost"}
-                    colorScheme="teal"
-                    onClick={() => setScheduleDays(p.value)}
-                  >
-                    {p.label}
-                  </Button>
-                ))}
-              </HStack>
-            </FormControl>
-
-            <Divider borderColor={isDark ? "gray.700" : "gray.200"} />
-
-            {/* Setting 2 & 3: Window Start & End Hour */}
-            <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={4}>
-              <FormControl>
-                <FormLabel fontSize="xs" fontWeight="700" mb={1}>
-                  2. Window Start Hour (Opening)
-                </FormLabel>
-                <Select
-                  size="sm"
-                  borderRadius="8px"
-                  value={windowStartHour}
-                  onChange={(e) => setWindowStartHour(Number(e.target.value))}
-                >
-                  {Array.from({ length: 23 }, (_, i) => (
-                    <option key={i} value={i}>
-                      {formatHourLabel(i)}
-                    </option>
-                  ))}
-                </Select>
-                <FormHelperText fontSize="3xs" color="gray.500">
-                  Earliest technician service arrival time.
-                </FormHelperText>
-              </FormControl>
-
-              <FormControl>
-                <FormLabel fontSize="xs" fontWeight="700" mb={1}>
-                  3. Window End Hour (Closing)
-                </FormLabel>
-                <Select
-                  size="sm"
-                  borderRadius="8px"
-                  value={windowEndHour}
-                  onChange={(e) => setWindowEndHour(Number(e.target.value))}
-                >
-                  {Array.from({ length: 23 }, (_, i) => i + 1).map((h) => (
-                    <option key={h} value={h}>
-                      {formatHourLabel(h)}
-                    </option>
-                  ))}
-                </Select>
-                <FormHelperText fontSize="3xs" color="gray.500">
-                  Latest technician service departure window.
-                </FormHelperText>
-              </FormControl>
-            </SimpleGrid>
-
-            {/* Setting 4: Number of Slots */}
-            <FormControl>
-              <Flex justify="space-between" align="center" mb={1.5}>
-                <FormLabel fontSize="xs" fontWeight="700" m={0}>
-                  4. Number of Slots Per Day (slotCount)
-                </FormLabel>
-                <Tag size="sm" colorScheme="purple" borderRadius="full">
-                  <TagLabel fontWeight="700">{slotCount} Slots</TagLabel>
-                </Tag>
-              </Flex>
-              <FormHelperText fontSize="2xs" color="gray.500" mb={2}>
-                Number of equal appointment intervals inside the {validation.windowHours}-hour window (Range: 1 – 12 slots).
-              </FormHelperText>
-
-              <HStack spacing={3}>
-                <Slider
-                  min={1}
-                  max={12}
-                  step={1}
-                  value={slotCount}
-                  onChange={(val) => setSlotCount(val)}
-                  focusThumbOnChange={false}
-                  colorScheme="purple"
-                  flex="1"
-                >
-                  <SliderTrack>
-                    <SliderFilledTrack />
-                  </SliderTrack>
-                  <SliderThumb boxSize={4} />
-                </Slider>
-
-                <NumberInput
-                  size="sm"
-                  maxW="85px"
-                  min={1}
-                  max={12}
-                  value={slotCount}
-                  onChange={(_, val) => !isNaN(val) && setSlotCount(val)}
-                >
-                  <NumberInputField textAlign="center" fontWeight="700" />
-                  <NumberInputStepper>
-                    <NumberIncrementStepper />
-                    <NumberDecrementStepper />
-                  </NumberInputStepper>
-                </NumberInput>
-              </HStack>
-            </FormControl>
-
-            {/* Real-time Validation Banner */}
-            <Box
-              p={3.5}
-              borderRadius="12px"
-              bg={validation.isValid ? (isDark ? "teal.950" : "teal.50") : isDark ? "red.950" : "red.50"}
-              border="1px solid"
-              borderColor={validation.isValid ? (isDark ? "teal.800" : "teal.200") : isDark ? "red.800" : "red.200"}
+          {liveGeneratedSlots.map((slot) => (
+            <Tooltip
+              key={slot.index}
+              label={`Slot #${slot.index}: ${slot.label} (${slot.durationMinutes} mins)`}
+              hasArrow
+              placement="top"
             >
-              <HStack spacing={2.5} align="flex-start">
-                <Icon
-                  as={validation.isValid ? FaCheckCircle : FaExclamationTriangle}
-                  color={validation.isValid ? "teal.500" : "red.500"}
-                  boxSize={4}
-                  mt={0.5}
-                />
-                <Box flex="1">
-                  <Text fontSize="xs" fontWeight="800" color={validation.isValid ? "teal.700" : "red.700"}>
-                    {validation.isValid ? "Valid Slot Configuration" : "Configuration Validation Issue"}
-                  </Text>
-                  <Text fontSize="2xs" color={validation.isValid ? "teal.600" : "red.600"} mt={0.5}>
-                    {validation.isValid
-                      ? `${validation.windowHours}-hour window divides cleanly into ${slotCount} slots of ${validation.slotDurationMinutes} minutes (${(validation.slotDurationMinutes / 60).toFixed(1).replace(".0", "")} hrs) each.`
-                      : validation.errorReason}
-                  </Text>
-                </Box>
-              </HStack>
-            </Box>
+              <Flex
+                position="absolute"
+                top="2px"
+                bottom="2px"
+                left={`${slot.startPercent}%`}
+                width={`calc(${slot.widthPercent}% - 2px)`}
+                ml="1px"
+                bg={PERIOD_HEX[slot.periodColor] || "#0D9488"}
+                color="white"
+                borderRadius="6px"
+                align="center"
+                justify="center"
+                fontSize="2xs"
+                fontWeight="700"
+                cursor="default"
+                transition="opacity 0.15s"
+                _hover={{ opacity: 0.9 }}
+                overflow="hidden"
+                px={1}
+              >
+                <Text noOfLines={1}>
+                  #{slot.index} · {slot.startTime}
+                </Text>
+              </Flex>
+            </Tooltip>
+          ))}
+        </Box>
 
-            {/* Validation Checklist */}
-            <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2} fontSize="2xs">
-              <HStack spacing={1.5} color={validation.isValidHours ? "teal.600" : "red.500"}>
-                <Icon as={validation.isValidHours ? FaCheckCircle : FaExclamationTriangle} boxSize={3} />
-                <Text>End hour strictly after start hour</Text>
-              </HStack>
-              <HStack spacing={1.5} color={validation.isEvenDivision ? "teal.600" : "red.500"}>
-                <Icon as={validation.isEvenDivision ? FaCheckCircle : FaExclamationTriangle} boxSize={3} />
-                <Text>Window divides evenly by slot count</Text>
-              </HStack>
-              <HStack spacing={1.5} color={validation.isMinDuration ? "teal.600" : "red.500"}>
-                <Icon as={validation.isMinDuration ? FaCheckCircle : FaExclamationTriangle} boxSize={3} />
-                <Text>Slot duration &gt;= 30 minutes</Text>
-              </HStack>
-              <HStack spacing={1.5} color={validation.isValidDays ? "teal.600" : "red.500"}>
-                <Icon as={validation.isValidDays ? FaCheckCircle : FaExclamationTriangle} boxSize={3} />
-                <Text>Schedule days within 1 to 30</Text>
-              </HStack>
-            </SimpleGrid>
-          </VStack>
+        {/* Timeline Ticks */}
+        <Flex justify="space-between" mt={1.5} fontSize="2xs" color="gray.400" fontFamily="mono">
+          <Text>12 AM</Text>
+          <Text>6 AM</Text>
+          <Text>12 PM</Text>
+          <Text>6 PM</Text>
+          <Text>12 AM</Text>
+        </Flex>
+      </Box>
+
+      {/* Main Grid: Settings Controls & Live Customer Preview */}
+      <SimpleGrid columns={{ base: 1, xl: 12 }} spacing={6} alignItems="start">
+        {/* Left Column: Structured FormSections (7 cols) */}
+        <Box gridColumn={{ xl: "span 7" }}>
+          <FormSection
+            title="1. Quick Presets & Booking Horizon"
+            description="Choose a recommended operating template or adjust how many days ahead customers can book"
+            icon={<FaCalendarAlt />}
+            mb={5}
+          >
+            <VStack spacing={5} align="stretch">
+              {/* Quick Preset Buttons */}
+              <Box
+                p={3.5}
+                borderRadius="10px"
+                bg={isDark ? "gray.850" : "gray.50"}
+                border="1px solid"
+                borderColor={isDark ? "gray.700" : "gray.200"}
+              >
+                <Text
+                  fontSize="2xs"
+                  fontWeight="700"
+                  color="gray.500"
+                  textTransform="uppercase"
+                  mb={2.5}
+                >
+                  Operating Templates
+                </Text>
+                <Flex wrap="wrap" gap={2}>
+                  {PRESET_WINDOWS.map((preset) => {
+                    const isActive =
+                      windowStartHour === preset.start &&
+                      windowEndHour === preset.end &&
+                      slotCount === preset.count;
+                    return (
+                      <Button
+                        key={preset.label}
+                        size="xs"
+                        variant={isActive ? "solid" : "outline"}
+                        colorScheme={isActive ? "teal" : "gray"}
+                        onClick={() => handleApplyPreset(preset)}
+                        borderRadius="full"
+                        fontWeight="600"
+                      >
+                        {preset.label}
+                      </Button>
+                    );
+                  })}
+                </Flex>
+              </Box>
+
+              {/* Advance Bookable Days */}
+              <FormControl>
+                <Flex justify="space-between" align="center" mb={1.5}>
+                  <FormLabel fontSize="xs" fontWeight="700" m={0}>
+                    Advance Bookable Window (Days)
+                  </FormLabel>
+                  <Tag size="sm" colorScheme="teal" borderRadius="full">
+                    <TagLabel fontWeight="700">{scheduleDays} Days</TagLabel>
+                  </Tag>
+                </Flex>
+                <FormHelperText fontSize="2xs" color="gray.500" mb={2.5}>
+                  Number of upcoming calendar days shown to customers in the booking calendar (Range: 1 – 30 days).
+                </FormHelperText>
+
+                <HStack spacing={3}>
+                  <Slider
+                    min={1}
+                    max={30}
+                    step={1}
+                    value={scheduleDays}
+                    onChange={(val) => setScheduleDays(val)}
+                    focusThumbOnChange={false}
+                    colorScheme="teal"
+                    flex="1"
+                  >
+                    <SliderTrack>
+                      <SliderFilledTrack />
+                    </SliderTrack>
+                    <SliderThumb boxSize={4} />
+                  </Slider>
+
+                  <NumberInput
+                    size="sm"
+                    maxW="85px"
+                    min={1}
+                    max={30}
+                    value={scheduleDays}
+                    onChange={(_, val) => !isNaN(val) && setScheduleDays(val)}
+                  >
+                    <NumberInputField textAlign="center" fontWeight="700" borderRadius="8px" />
+                    <NumberInputStepper>
+                      <NumberIncrementStepper />
+                      <NumberDecrementStepper />
+                    </NumberInputStepper>
+                  </NumberInput>
+                </HStack>
+
+                {/* Day presets */}
+                <HStack spacing={1.5} mt={2.5} flexWrap="wrap">
+                  {PRESET_DAYS.map((p) => (
+                    <Button
+                      key={p.label}
+                      size="xs"
+                      variant={scheduleDays === p.value ? "solid" : "ghost"}
+                      colorScheme="teal"
+                      borderRadius="full"
+                      onClick={() => setScheduleDays(p.value)}
+                    >
+                      {p.label}
+                    </Button>
+                  ))}
+                </HStack>
+              </FormControl>
+            </VStack>
+          </FormSection>
+
+          <FormSection
+            title="2. Daily Operating Hours & Slot Splits"
+            description="Set opening and closing hours and specify how many equal appointment intervals to create"
+            icon={<FaSlidersH />}
+            mb={0}
+          >
+            <VStack spacing={5} align="stretch">
+              <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={4}>
+                <FormControl>
+                  <FormLabel fontSize="xs" fontWeight="700" mb={1}>
+                    Opening Hour (Start)
+                  </FormLabel>
+                  <Select
+                    size="md"
+                    borderRadius="8px"
+                    value={windowStartHour}
+                    onChange={(e) => setWindowStartHour(Number(e.target.value))}
+                  >
+                    {Array.from({ length: 23 }, (_, i) => (
+                      <option key={i} value={i}>
+                        {formatHourLabel(i)}
+                      </option>
+                    ))}
+                  </Select>
+                  <FormHelperText fontSize="2xs" color="gray.500">
+                    Earliest service arrival window.
+                  </FormHelperText>
+                </FormControl>
+
+                <FormControl>
+                  <FormLabel fontSize="xs" fontWeight="700" mb={1}>
+                    Closing Hour (End)
+                  </FormLabel>
+                  <Select
+                    size="md"
+                    borderRadius="8px"
+                    value={windowEndHour}
+                    onChange={(e) => setWindowEndHour(Number(e.target.value))}
+                  >
+                    {Array.from({ length: 23 }, (_, i) => i + 1).map((h) => (
+                      <option key={h} value={h}>
+                        {formatHourLabel(h)}
+                      </option>
+                    ))}
+                  </Select>
+                  <FormHelperText fontSize="2xs" color="gray.500">
+                    Latest service departure boundary.
+                  </FormHelperText>
+                </FormControl>
+              </SimpleGrid>
+
+              <FormControl>
+                <Flex justify="space-between" align="center" mb={1.5}>
+                  <FormLabel fontSize="xs" fontWeight="700" m={0}>
+                    Daily Appointment Slots (slotCount)
+                  </FormLabel>
+                  <Tag size="sm" colorScheme="purple" borderRadius="full">
+                    <TagLabel fontWeight="700">{slotCount} Slots</TagLabel>
+                  </Tag>
+                </Flex>
+                <FormHelperText fontSize="2xs" color="gray.500" mb={2.5}>
+                  Divides the {validation.windowHours}-hour service window evenly (Range: 1 – 12 slots).
+                </FormHelperText>
+
+                <HStack spacing={3}>
+                  <Slider
+                    min={1}
+                    max={12}
+                    step={1}
+                    value={slotCount}
+                    onChange={(val) => setSlotCount(val)}
+                    focusThumbOnChange={false}
+                    colorScheme="purple"
+                    flex="1"
+                  >
+                    <SliderTrack>
+                      <SliderFilledTrack />
+                    </SliderTrack>
+                    <SliderThumb boxSize={4} />
+                  </Slider>
+
+                  <NumberInput
+                    size="sm"
+                    maxW="85px"
+                    min={1}
+                    max={12}
+                    value={slotCount}
+                    onChange={(_, val) => !isNaN(val) && setSlotCount(val)}
+                  >
+                    <NumberInputField textAlign="center" fontWeight="700" borderRadius="8px" />
+                    <NumberInputStepper>
+                      <NumberIncrementStepper />
+                      <NumberDecrementStepper />
+                    </NumberInputStepper>
+                  </NumberInput>
+                </HStack>
+              </FormControl>
+
+              {/* Validation Feedback Banner */}
+              <Box
+                p={3.5}
+                borderRadius="10px"
+                bg={
+                  validation.isValid
+                    ? isDark
+                      ? "teal.950"
+                      : "teal.50"
+                    : isDark
+                    ? "red.950"
+                    : "red.50"
+                }
+                border="1px solid"
+                borderColor={
+                  validation.isValid
+                    ? isDark
+                      ? "teal.800"
+                      : "teal.200"
+                    : isDark
+                    ? "red.800"
+                    : "red.200"
+                }
+              >
+                <HStack spacing={2.5} align="flex-start">
+                  <Icon
+                    as={validation.isValid ? FaCheckCircle : FaExclamationTriangle}
+                    color={validation.isValid ? "teal.500" : "red.500"}
+                    boxSize={4}
+                    mt={0.5}
+                  />
+                  <Box flex="1">
+                    <Text
+                      fontSize="xs"
+                      fontWeight="700"
+                      color={validation.isValid ? "teal.700" : "red.700"}
+                    >
+                      {validation.isValid
+                        ? "Valid Slot Configuration"
+                        : "Configuration Validation Issue"}
+                    </Text>
+                    <Text
+                      fontSize="xs"
+                      color={validation.isValid ? "teal.600" : "red.600"}
+                      mt={0.5}
+                    >
+                      {validation.isValid
+                        ? `${validation.windowHours}-hour window divides evenly into ${slotCount} slots of ${validation.slotDurationMinutes} minutes (${(
+                            validation.slotDurationMinutes / 60
+                          )
+                            .toFixed(1)
+                            .replace(".0", "")} hrs) each.`
+                        : validation.errorReason}
+                    </Text>
+                  </Box>
+                </HStack>
+              </Box>
+
+              {/* Validation Checklist */}
+              <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2} fontSize="xs">
+                <HStack
+                  spacing={1.5}
+                  color={validation.isValidHours ? "teal.600" : "red.500"}
+                >
+                  <Icon
+                    as={validation.isValidHours ? FaCheckCircle : FaExclamationTriangle}
+                    boxSize={3}
+                  />
+                  <Text>End hour strictly after start hour</Text>
+                </HStack>
+                <HStack
+                  spacing={1.5}
+                  color={validation.isEvenDivision ? "teal.600" : "red.500"}
+                >
+                  <Icon
+                    as={validation.isEvenDivision ? FaCheckCircle : FaExclamationTriangle}
+                    boxSize={3}
+                  />
+                  <Text>Window divides evenly by slot count</Text>
+                </HStack>
+                <HStack
+                  spacing={1.5}
+                  color={validation.isMinDuration ? "teal.600" : "red.500"}
+                >
+                  <Icon
+                    as={validation.isMinDuration ? FaCheckCircle : FaExclamationTriangle}
+                    boxSize={3}
+                  />
+                  <Text>Slot duration &gt;= 30 minutes</Text>
+                </HStack>
+                <HStack
+                  spacing={1.5}
+                  color={validation.isValidDays ? "teal.600" : "red.500"}
+                >
+                  <Icon
+                    as={validation.isValidDays ? FaCheckCircle : FaExclamationTriangle}
+                    boxSize={3}
+                  />
+                  <Text>Schedule days within 1 to 30</Text>
+                </HStack>
+              </SimpleGrid>
+            </VStack>
+          </FormSection>
         </Box>
 
         {/* Right Column: Live Schedule & Slot Preview (5 cols) */}
-        <Box
-          gridColumn={{ xl: "span 5" }}
-          p={{ base: 4, md: 5 }}
-          borderRadius="16px"
-          bg={isDark ? "gray.850" : "white"}
-          border="1px solid"
-          borderColor={isDark ? "gray.700" : "gray.200"}
-          boxShadow="sm"
-        >
-          <Flex justify="space-between" align="center" mb={1}>
-            <Text fontSize="sm" fontWeight="800">
-              Live Slot Preview
-            </Text>
-            <Badge colorScheme="teal" variant="subtle" fontSize="3xs" px={2} borderRadius="full">
-              {liveGeneratedSlots.length} Slots Generated
-            </Badge>
-          </Flex>
-          <Text fontSize="xs" color="gray.500" mb={3}>
-            Customers will see these exact slots available for selection during booking.
-          </Text>
-
-          {/* Bookable Day Chips Selector */}
-          <Box mb={4}>
-            <Text fontSize="3xs" fontWeight="800" color="gray.400" textTransform="uppercase" mb={1.5}>
-              Preview Across Bookable Days:
-            </Text>
-            <Flex overflowX="auto" pb={2} gap={1.5}>
-              {previewDays.map((d) => {
-                const isSelected = selectedPreviewDayIndex === d.index;
-                return (
-                  <Button
-                    key={d.isoDate}
-                    size="xs"
-                    variant={isSelected ? "solid" : "outline"}
-                    colorScheme={isSelected ? "teal" : "gray"}
-                    borderRadius="10px"
-                    px={3}
-                    py={2}
-                    h="auto"
-                    flexShrink={0}
-                    onClick={() => setSelectedPreviewDayIndex(d.index)}
-                  >
-                    <VStack spacing={0} align="center">
-                      <Text fontSize="3xs" fontWeight={isSelected ? "800" : "600"}>
-                        {d.weekday}
-                      </Text>
-                      <Text fontSize="2xs" fontWeight="700">
-                        {d.dateText}
-                      </Text>
-                    </VStack>
-                  </Button>
-                );
-              })}
-            </Flex>
-          </Box>
-
-          <Divider mb={3} borderColor={isDark ? "gray.700" : "gray.200"} />
-
-          {/* Slot Timeline List */}
-          <VStack spacing={2.5} align="stretch" maxH="440px" overflowY="auto" pr={1}>
-            {liveGeneratedSlots.length === 0 ? (
-              <Center py={10}>
-                <Text fontSize="xs" color="gray.400">
-                  Adjust parameters to generate slots preview.
-                </Text>
-              </Center>
-            ) : (
-              liveGeneratedSlots.map((slot) => (
-                <Box
-                  key={slot.index}
-                  p={3}
-                  borderRadius="12px"
-                  bg={isDark ? "gray.800" : "gray.50"}
-                  border="1px solid"
-                  borderColor={isDark ? "gray.700" : "gray.200"}
-                  transition="all 0.15s"
-                  _hover={{ borderColor: "teal.400", bg: isDark ? "gray.750" : "teal.50" }}
-                >
-                  <Flex justify="space-between" align="center">
-                    <HStack spacing={2.5}>
-                      <Flex
-                        w="28px"
-                        h="28px"
-                        borderRadius="full"
-                        bg={isDark ? "teal.900" : "teal.100"}
-                        color={isDark ? "teal.200" : "teal.700"}
-                        align="center"
-                        justify="center"
-                        fontSize="2xs"
-                        fontWeight="800"
-                      >
-                        {slot.index}
-                      </Flex>
-                      <Box>
-                        <Text fontSize="xs" fontWeight="800">
-                          {slot.label}
+        <Box gridColumn={{ xl: "span 5" }}>
+          <FormSection
+            title="Live Customer Slot Preview"
+            description="Exact appointment windows customers will see when booking"
+            icon={<FaClock />}
+            badge={
+              <Badge colorScheme="teal" variant="subtle" fontSize="2xs" borderRadius="full">
+                {liveGeneratedSlots.length} Slots
+              </Badge>
+            }
+            mb={0}
+          >
+            {/* Bookable Day Chips Selector */}
+            <Box mb={4}>
+              <Text
+                fontSize="2xs"
+                fontWeight="700"
+                color="gray.500"
+                textTransform="uppercase"
+                mb={2}
+              >
+                Bookable Dates ({previewDays.length} days):
+              </Text>
+              <Flex overflowX="auto" pb={2} gap={1.5}>
+                {previewDays.map((d) => {
+                  const isSelected = selectedPreviewDayIndex === d.index;
+                  return (
+                    <Button
+                      key={d.isoDate}
+                      size="xs"
+                      variant={isSelected ? "solid" : "outline"}
+                      colorScheme={isSelected ? "teal" : "gray"}
+                      borderRadius="8px"
+                      px={3}
+                      py={2}
+                      h="auto"
+                      flexShrink={0}
+                      onClick={() => setSelectedPreviewDayIndex(d.index)}
+                    >
+                      <VStack spacing={0} align="center">
+                        <Text fontSize="2xs" fontWeight={isSelected ? "700" : "600"}>
+                          {d.weekday}
                         </Text>
-                        <Text fontSize="3xs" color="gray.500" fontFamily="mono">
-                          {slot.startTime} to {slot.endTime}
+                        <Text fontSize="xs" fontWeight="700">
+                          {d.dateText}
                         </Text>
-                      </Box>
-                    </HStack>
-
-                    <HStack spacing={1.5}>
-                      <Badge colorScheme={slot.periodColor} fontSize="3xs" borderRadius="full" px={2}>
-                        {slot.period}
-                      </Badge>
-                      <Badge colorScheme="gray" fontSize="3xs" borderRadius="full" px={1.5}>
-                        {slot.durationMinutes}m
-                      </Badge>
-                    </HStack>
-                  </Flex>
-                </Box>
-              ))
-            )}
-          </VStack>
-
-          {/* Current Config Metadata */}
-          {serverConfig && (
-            <Box mt={4} pt={3} borderTopWidth="1px" borderColor={isDark ? "gray.700" : "gray.200"}>
-              <HStack justify="space-between" fontSize="3xs" color="gray.500" flexWrap="wrap" gap={1}>
-                <Text>
-                  Active: {serverConfig.scheduleDays || 5}d • {serverConfig.slotCount || 4} slots
-                  {serverDefaults ? ` (Default: ${serverDefaults.scheduleDays}d, ${serverDefaults.slotCount} slots)` : ""}
-                  {serverPreview ? " • Live synced" : ""}
-                </Text>
-                {serverConfig.updatedAt && (
-                  <Text>
-                    Updated {new Date(serverConfig.updatedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
-                  </Text>
-                )}
-              </HStack>
+                      </VStack>
+                    </Button>
+                  );
+                })}
+              </Flex>
             </Box>
-          )}
+
+            <Divider mb={3.5} borderColor={isDark ? "gray.700" : "gray.200"} />
+
+            {/* Slot Timeline Cards */}
+            <VStack spacing={2.5} align="stretch" maxH="480px" overflowY="auto" pr={1}>
+              {liveGeneratedSlots.length === 0 ? (
+                <Center py={10}>
+                  <Text fontSize="xs" color="gray.400">
+                    Adjust configuration parameters to preview generated slots.
+                  </Text>
+                </Center>
+              ) : (
+                liveGeneratedSlots.map((slot) => (
+                  <Box
+                    key={slot.index}
+                    p={3.5}
+                    borderRadius="10px"
+                    bg={isDark ? "gray.850" : "gray.50"}
+                    border="1px solid"
+                    borderColor={isDark ? "gray.700" : "gray.200"}
+                    transition="border-color 0.15s ease"
+                    _hover={{ borderColor: "teal.400" }}
+                  >
+                    <Flex justify="space-between" align="center" gap={2}>
+                      <HStack spacing={3}>
+                        <Flex
+                          w="30px"
+                          h="30px"
+                          borderRadius="8px"
+                          bg={isDark ? "teal.900" : "teal.100"}
+                          color={isDark ? "teal.200" : "teal.700"}
+                          align="center"
+                          justify="center"
+                          fontSize="xs"
+                          fontWeight="800"
+                          flexShrink={0}
+                        >
+                          #{slot.index}
+                        </Flex>
+                        <Box>
+                          <Text fontSize="sm" fontWeight="700">
+                            {slot.label}
+                          </Text>
+                          <Text fontSize="2xs" color="gray.500" fontFamily="mono">
+                            {slot.startTime} – {slot.endTime} (24h)
+                          </Text>
+                        </Box>
+                      </HStack>
+
+                      <HStack spacing={1.5} flexShrink={0}>
+                        <Badge
+                          colorScheme={slot.periodColor}
+                          variant="subtle"
+                          fontSize="2xs"
+                          borderRadius="full"
+                          px={2}
+                          py={0.5}
+                        >
+                          {slot.period}
+                        </Badge>
+                        <Badge
+                          colorScheme="gray"
+                          variant="outline"
+                          fontSize="2xs"
+                          borderRadius="full"
+                          px={2}
+                          py={0.5}
+                        >
+                          {slot.durationMinutes >= 60
+                            ? `${(slot.durationMinutes / 60).toFixed(1).replace(".0", "")}h`
+                            : `${slot.durationMinutes}m`}
+                        </Badge>
+                      </HStack>
+                    </Flex>
+                  </Box>
+                ))
+              )}
+            </VStack>
+
+            {/* Current Config Metadata */}
+            {serverConfig && (
+              <Box
+                mt={4}
+                pt={3}
+                borderTop="1px solid"
+                borderColor={isDark ? "gray.700" : "gray.200"}
+              >
+                <HStack
+                  justify="space-between"
+                  fontSize="2xs"
+                  color="gray.500"
+                  flexWrap="wrap"
+                  gap={1}
+                >
+                  <Text>
+                    Saved: {serverConfig.scheduleDays || 5}d •{" "}
+                    {serverConfig.slotCount || 4} slots
+                    {serverDefaults
+                      ? ` (Default: ${serverDefaults.scheduleDays}d, ${serverDefaults.slotCount} slots)`
+                      : ""}
+                    {serverPreview ? " • Live synced" : ""}
+                  </Text>
+                  {serverConfig.updatedAt && (
+                    <Text>
+                      Updated{" "}
+                      {new Date(serverConfig.updatedAt).toLocaleDateString("en-IN", {
+                        day: "numeric",
+                        month: "short",
+                        year: "numeric",
+                      })}
+                    </Text>
+                  )}
+                </HStack>
+              </Box>
+            )}
+          </FormSection>
         </Box>
       </SimpleGrid>
 

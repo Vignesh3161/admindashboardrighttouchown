@@ -9,7 +9,6 @@ import {
   Text,
   Box,
   Badge,
-  Spinner,
   Center,
   Icon,
   Divider,
@@ -24,6 +23,7 @@ import {
 } from "react-icons/fa";
 import { getWithdrawalReceipt } from "api/wallet";
 import { formatInr } from "./FinancialBreakdown";
+import { resolvePenaltyPaise } from "./payoutPenalty";
 
 export default function PayoutReceiptModal({
   isOpen,
@@ -101,7 +101,7 @@ export default function PayoutReceiptModal({
     fin?.requestedAmountPaise ??
     (receipt?.amount ? Math.round(receipt.amount * 100) : 0);
   const netPaise = fin?.netPayoutAmountPaise ?? requestedPaise;
-  const penaltyPaise = fin?.penaltyDeductionPaise || 0;
+  const penaltyPaise = resolvePenaltyPaise(receipt);
   const commissionPaise = fin?.commissionDeductionPaise || 0;
   const otherPaise = fin?.otherDeductionsPaise || 0;
 

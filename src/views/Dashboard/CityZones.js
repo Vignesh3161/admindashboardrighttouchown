@@ -715,6 +715,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
     const [selectedMatrixServiceIds, setSelectedMatrixServiceIds] = useState([]);
     const [batchMatrixDistrictId, setBatchMatrixDistrictId] = useState("");
     const [isBatchMatrixLoading, setIsBatchMatrixLoading] = useState(false);
+    const [matrixError, setMatrixError] = useState(null);
 
     // Batch Selection States for Technician Permissions (Tab 3)
     const [selectedTechIds, setSelectedTechIds] = useState([]);
@@ -843,6 +844,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
 
     const fetchMatrixData = useCallback(async () => {
       try {
+        setMatrixError(null);
         const params = {};
         if (matrixSearch.trim()) params.search = matrixSearch.trim();
         if (matrixCategoryFilter !== "ALL") params.categoryId = matrixCategoryFilter;
@@ -852,7 +854,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
         if (matrixServiceStatusFilter !== "ALL") params.serviceStatus = matrixServiceStatusFilter;
 
         const [res, catRes] = await Promise.all([
-          getServiceZoneMatrix(params).catch(() => ({ result: [] })),
+          getServiceZoneMatrix(params),
           // Shared service-categories cache (TTL); fallback preserved.
           dispatch(fetchCategories({ categoryType: "service" })).unwrap().then((r) => r.list).catch(() => ({ result: [] })),
         ]);
@@ -863,6 +865,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
         setCategoriesList(Array.isArray(cats) ? cats : []);
       } catch (err) {
         console.error("fetchMatrixData error:", err);
+        setMatrixError(err);
       }
     }, [dispatch, matrixSearch, matrixCategoryFilter, matrixDistrictFilter, matrixZoneFilter, matrixZoneStatusFilter, matrixServiceStatusFilter]);
 
@@ -5842,7 +5845,18 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                           )}
                         </Thead>
                         <Tbody>
-                          {currentMatrixData.length === 0 ? (
+                          {matrixError && currentMatrixData.length === 0 ? (
+                            <Tr>
+                              <Td colSpan={9} py={8}>
+                                <ErrorState
+                                  error={matrixError}
+                                  title="Failed to load service zone matrix"
+                                  onRetry={fetchMatrixData}
+                                  retryLabel="Reload Matrix"
+                                />
+                              </Td>
+                            </Tr>
+                          ) : currentMatrixData.length === 0 ? (
                             <Tr><Td colSpan={9} textAlign="center" py={10} color="gray.500">No services found matching filters.</Td></Tr>
                           ) : (
                             currentMatrixData.map((item, idx) => {

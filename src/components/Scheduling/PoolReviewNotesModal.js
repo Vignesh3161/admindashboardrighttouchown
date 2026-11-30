@@ -50,10 +50,11 @@ export default function PoolReviewNotesModal({
 
     try {
       setSaving(true);
-      await updateScheduledPoolReview(bookingId, {
+      const { error: saveError } = await updateScheduledPoolReview(bookingId, {
         adminReviewStatus: reviewStatus,
         reviewNote: reviewNote.trim(),
       });
+      if (saveError) throw new Error(saveError);
 
       toast({
         title: "Review Notes Saved",
@@ -67,10 +68,9 @@ export default function PoolReviewNotesModal({
       onClose();
     } catch (err) {
       console.error("handleSave review error:", err);
-      toast({
+      toast.error(err, {
         title: "Update Failed",
         description: err?.message || "Could not update review status.",
-        status: "error",
         duration: 4000,
         isClosable: true,
       });

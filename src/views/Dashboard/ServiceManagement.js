@@ -1,6 +1,15 @@
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import AppModal from "components/common/AppModal";
+import {
+  KpiCard,
+  PageHeader,
+  SegmentedTabs,
+  InlineStatusSwitch,
+} from "components/common";
+import CategoryServiceEditor from "./ServiceManagement/CategoryServiceEditor";
+import GstSettingsModal from "components/Settings/GstSettingsModal";
+import { getGstSetting } from "api/settings";
 import { useNavigate, useLocation } from "react-router-dom";
 import ReactApexChart from "react-apexcharts";
 import {
@@ -27,6 +36,7 @@ import {
   selectServices,
 } from "store/slices/referenceSlice";
 
+import { safeJsonParse } from "utils/jsonUtils";
 import {
   Flex,
   Grid,
@@ -65,6 +75,11 @@ import {
   InputLeftElement,
   InputRightElement,
   Progress,
+  Menu,
+  MenuButton,
+  MenuList,
+  MenuItem,
+  Tooltip,
 } from "@chakra-ui/react";
 
 
@@ -90,7 +105,7 @@ import {
 import {
   FaUsers,
   FaArrowLeft,
-  FaEye,
+  FaMapMarkedAlt,
   FaEdit,
   FaPlusCircle,
   FaTrash,
@@ -108,6 +123,7 @@ import {
   FaFilter,
   FaRedo,
   FaTrophy,
+  FaEllipsisV,
 } from "react-icons/fa";
 import { MdCategory, MdInventory, MdWarning, MdAttachMoney } from "react-icons/md";
 
@@ -141,15 +157,18 @@ export default function ServiceManagement() {
   const [currentView, setCurrentView] = useState("categories");
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [selectedService, setSelectedService] = useState(null);
+  const [imageFiles, setImageFiles] = useState([]);
+  const [deletedImages, setDeletedImages] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isViewModalOpen, setIsViewModalOpen] = useState(false);
-  const [viewModalType, setViewModalType] = useState("");
+  const [isPolygonModalOpen, setIsPolygonModalOpen] = useState(false);
   const [isLoadingCategories, setIsLoadingCategories] = useState(false);
   const [isLoadingServices, setIsLoadingServices] = useState(false);
 
 
   const [isLoadingData, setIsLoadingData] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState(null);
+  const [formError, setFormError] = useState(null);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [itemToDelete, setItemToDelete] = useState(null);
   const [deleteType, setDeleteType] = useState("");
@@ -251,6 +270,22 @@ export default function ServiceManagement() {
 
   const [newCategory, setNewCategory] = useState(initialCategory);
   const [newService, setNewService] = useState(initialService);
+  const [gstPercentage, setGstPercentage] = useState(0);
+  const [isGstModalOpen, setIsGstModalOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getGstSetting()
+      .then(({ data, error }) => {
+        if (!active || error) return;
+        const rate = Number(data?.result?.gstPercentage ?? 0);
+        if (Number.isFinite(rate)) setGstPercentage(rate);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
 
   const serviceTypeOptions = ["Installation", "Maintenance", "Repair", "Inspection"];
@@ -507,6 +542,15 @@ export default function ServiceManagement() {
     }
   };
 
+  const handleRemoveCategoryImg = () => {
+    setNewCategory((prev) => ({
+      ...prev,
+      image: "",
+      url: "",
+      imageFile: null,
+    }));
+  };
+
   const handleAddWhatIncluded = () => {
     if (whatIncludedInput.trim()) {
       setNewService(prev => ({
@@ -576,56 +620,6 @@ export default function ServiceManagement() {
       [field]: (prev[field] || []).filter((_, i) => i !== index)
     }));
   };
-
-  const handleViewCategory = (category) => {
-    setSelectedCategory(category);
-    setViewModalType("category");
-    setIsViewModalOpen(true);
-  };
-
-  const handleViewService = (service) => {
-    setSelectedService(service);
-    setViewModalType("service");
-    setIsViewModalOpen(true);
-  };
-
-  const closeModal = () => {
-    setIsViewModalOpen(false);
-    setSelectedCategory(null);
-    setSelectedService(null);
-    setViewModalType("");
-  };
-  // Now define useCallback hooks that depend on the above functions
-  // CRUD page: force fresh reads (identical to legacy behavior); other pages
-  // reuse the cache until mutations invalidate it (see mutation handlers).
-  const fetchData = useCallback(async () => {
-    try {
-      setIsLoadingData(true);
-      setIsLoadingCategories(true);
-      setIsLoadingServices(true);
-      setLoadError(null);
-
-
-      await Promise.all([
-        dispatch(fetchCategories({ categoryType: "service", force: true })).unwrap(),
-        dispatch(fetchServices({ force: true })).unwrap(),
-
-      ]);
-
-
-    } catch (err) {
-      console.error("Fetch error:", err);
-      setLoadError(err);
-      toast.error(err, { title: "Fetch Error", description: "Failed to load dashboard data.", duration: 3000, isClosable: true });
-    } finally {
-      if (isMountedRef.current) {
-        setIsLoadingData(false);
-        setIsLoadingCategories(false);
-        setIsLoadingServices(false);
-      }
-    }
-  }, [dispatch, toast]);
-
   // Shared-cache invalidation after successful mutations: this page
   // force-refreshes itself via fetchData, but Dashboard/Commission/CityZones
   // reuse the cached service collections until invalidated here.
@@ -633,9 +627,68 @@ export default function ServiceManagement() {
     dispatch(invalidateReference({ keys: ["categories:service", "services"] }));
   }, [dispatch]);
 
+  // CRUD page: force fresh reads (identical to legacy behavior); other pages
+  // reuse the cache until mutations invalidate it (see mutation handlers).
+  const fetchData = useCallback(async (isRefresh = false) => {
+    try {
+      setLoadError(null);
+      if (!isRefresh) {
+        setIsLoadingData(true);
+      }
+      setIsLoadingCategories(true);
+      setIsLoadingServices(true);
+
+      await Promise.all([
+        dispatch(fetchCategories({ categoryType: "service", force: true })).unwrap(),
+        dispatch(fetchServices({ force: true })).unwrap(),
+      ]);
+      invalidateSharedKeys();
+    } catch (err) {
+      console.error("Fetch error:", err);
+      setLoadError(err);
+      if (!isRefresh) {
+        toast.error(err, { title: "Fetch Error", description: "Failed to load dashboard data.", duration: 3000, isClosable: true });
+      }
+      throw err;
+    } finally {
+      if (isMountedRef.current) {
+        setIsLoadingData(false);
+        setIsLoadingCategories(false);
+        setIsLoadingServices(false);
+      }
+    }
+  }, [dispatch, invalidateSharedKeys, toast]);
+
+  const handleRefreshAllData = useCallback(async () => {
+    setIsRefreshing(true);
+    setLoadError(null);
+    try {
+      await fetchData(true);
+      toast({
+        title: "Service Catalog Refreshed",
+        description: "Services and categories have been updated with latest backend data.",
+        status: "success",
+        duration: 2500,
+        isClosable: true,
+      });
+    } catch (err) {
+      console.error("Refresh all data error:", err);
+      toast.error(err, {
+        title: "Refresh Failed",
+        description: err?.message || "Failed to refresh service data from backend.",
+        duration: 3500,
+        isClosable: true,
+      });
+    } finally {
+      if (isMountedRef.current) {
+        setIsRefreshing(false);
+      }
+    }
+  }, [fetchData, toast]);
+
   // All useEffect hooks must come after all useCallback hooks
   useEffect(() => {
-    const storedUser = JSON.parse(localStorage.getItem("user"));
+    const storedUser = safeJsonParse(localStorage.getItem("user"));
     const role = storedUser?.role?.toLowerCase();
     if (!storedUser || (role !== "owner" && role !== "admin" && role !== "super admin")) {
       toast({
@@ -653,7 +706,7 @@ export default function ServiceManagement() {
 
   useEffect(() => {
     if (currentUser) {
-      fetchData();
+      fetchData().catch(() => {});
     }
   }, [currentUser, fetchData]);
 
@@ -668,9 +721,13 @@ export default function ServiceManagement() {
 
   // More regular functions (not hooks)
   const handleBack = () => {
-    setCurrentView("categories");
+    setFormError(null);
+    const savedTab = sessionStorage.getItem("admin_service_management_active_tab");
+    setCurrentView(savedTab && ["categories", "services", "serviceAnalysis"].includes(savedTab) ? savedTab : "categories");
     setSelectedCategory(null);
     setSelectedService(null);
+    setImageFiles([]);
+    setDeletedImages([]);
     setNewCategory(initialCategory);
     setNewService(initialService);
     setWhatIncludedInput("");
@@ -699,7 +756,11 @@ export default function ServiceManagement() {
   };
 
   const handleSubmitCategory = async () => {
+    setFormError(null);
     if (!newCategory.category.trim()) {
+      const valErr = new Error("Category name is required.");
+      valErr.fieldErrors = { category: "Category name is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Category name is required.",
@@ -749,6 +810,7 @@ export default function ServiceManagement() {
       await fetchData();
       handleBack();
     } catch (err) {
+      setFormError(err);
       toast.error(err, { title: "Error Creating Category", description: "Failed to create category", duration: 3000, isClosable: true });
     } finally {
       setIsSubmitting(false);
@@ -756,7 +818,11 @@ export default function ServiceManagement() {
   };
 
   const handleUpdateCategory = async () => {
+    setFormError(null);
     if (!newCategory.category.trim()) {
+      const valErr = new Error("Category name is required.");
+      valErr.fieldErrors = { category: "Category name is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Category name is required.",
@@ -797,6 +863,7 @@ export default function ServiceManagement() {
       await fetchData();
       handleBack();
     } catch (error) {
+      setFormError(error);
       toast.error(error, { title: "Error Updating Category", description: "Failed to update category", duration: 3000, isClosable: true });
     } finally {
       setIsSubmitting(false);
@@ -874,7 +941,11 @@ export default function ServiceManagement() {
   };
 
   const handleSubmitService = async () => {
-    if (!newService.serviceName.trim()) {
+    setFormError(null);
+    if (!newService.serviceName?.trim()) {
+      const valErr = new Error("Service name is required.");
+      valErr.fieldErrors = { serviceName: "Service name is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Service name is required.",
@@ -885,6 +956,9 @@ export default function ServiceManagement() {
     }
 
     if (!newService.categoryId) {
+      const valErr = new Error("Please select a category.");
+      valErr.fieldErrors = { categoryId: "Please select a category" };
+      setFormError(valErr);
       return toast({
         title: "Category Error",
         description: "Please select a category.",
@@ -895,6 +969,9 @@ export default function ServiceManagement() {
     }
 
     if (!newService.serviceType) {
+      const valErr = new Error("Please select a service type.");
+      valErr.fieldErrors = { serviceType: "Please select a service type" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Please select a service type.",
@@ -905,6 +982,9 @@ export default function ServiceManagement() {
     }
 
     if (!newService.serviceCost || newService.serviceCost <= 0) {
+      const valErr = new Error("Service cost must be greater than 0.");
+      valErr.fieldErrors = { serviceCost: "Service cost must be greater than 0" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Service cost must be greater than 0.",
@@ -957,19 +1037,48 @@ export default function ServiceManagement() {
 
       let response;
       if (selectedService) {
+        // Safe deferred deletion: only executed upon explicit form Save
+        if (deletedImages && deletedImages.length > 0) {
+          try {
+            await Promise.all(
+              deletedImages.map((publicId) =>
+                deleteServiceImage(selectedService._id, publicId)
+              )
+            );
+          } catch (deleteErr) {
+            console.error("Failed to delete some service images:", deleteErr);
+            toast({
+              title: "Warning",
+              description: "Service updated, but some removed images could not be deleted from server.",
+              status: "warning",
+              duration: 4000,
+              isClosable: true,
+            });
+          }
+          setDeletedImages([]);
+        }
+
         response = await updateService(selectedService._id, serviceData);
 
-        // For updates, new images are usually handled immediately in handleServiceImageUpload,
-        // but as a fallback check for unsaved new images
-        const newImageFiles = newService.serviceImages
-          ?.filter(img => img.isNew && img.file)
-          ?.map(img => img.file) || [];
-
-        if (newImageFiles.length > 0) {
+        // Upload queued new files
+        if (imageFiles && imageFiles.length > 0) {
           try {
-            await uploadServiceImages(selectedService._id, newImageFiles);
+            await uploadServiceImages(selectedService._id, imageFiles);
+            setImageFiles([]);
           } catch (imgError) {
             console.error("Image upload failed during update:", imgError);
+          }
+        } else {
+          const newImageFiles = newService.serviceImages
+            ?.filter(img => img.isNew && img.file)
+            ?.map(img => img.file) || [];
+
+          if (newImageFiles.length > 0) {
+            try {
+              await uploadServiceImages(selectedService._id, newImageFiles);
+            } catch (imgError) {
+              console.error("Image upload failed during update:", imgError);
+            }
           }
         }
 
@@ -1005,7 +1114,21 @@ export default function ServiceManagement() {
         console.log("Created service response:", response);
         console.log("Detected service ID:", serviceId);
 
-        if (newService.serviceImages && newService.serviceImages.length > 0 && serviceId) {
+        if (imageFiles && imageFiles.length > 0 && serviceId) {
+          try {
+            await uploadServiceImages(serviceId, imageFiles);
+            setImageFiles([]);
+          } catch (imgError) {
+            console.error("Image upload failed for new service:", imgError);
+            toast({
+              title: "Image Upload Warning",
+              description: "Service created, but there was an error uploading images.",
+              status: "warning",
+              duration: 5000,
+              isClosable: true,
+            });
+          }
+        } else if (newService.serviceImages && newService.serviceImages.length > 0 && serviceId) {
           const newImageFiles = newService.serviceImages
             .filter(img => img.file)
             .map(img => img.file);
@@ -1041,31 +1164,12 @@ export default function ServiceManagement() {
       handleBack();
     } catch (err) {
       console.error("Service submission error:", err);
-
-      let errorTitle = selectedService ? "Error Updating Service" : "Error Creating Service";
-      let errorDescription = err.message;
-
-      if (err.message?.includes("500")) {
-        errorDescription = "Server error. Please check backend connection.";
-      } else if (err.message?.includes("401") || err.message?.includes("403")) {
-        errorDescription = "Authentication error. Please log in again.";
-      } else if (err.message?.includes("Network")) {
-        errorDescription = "Network error. Check your internet connection.";
-      } else if (err.message?.includes("category")) {
-        errorDescription = "Category error. Please select a valid category.";
-      } else if (err.status === 500) {
-        errorDescription = "Server error (500). Please check backend logs.";
-      } else if (err.response?.data?.message) {
-        errorDescription = err.response.data.message;
-      }
-
-      toast({
+      setFormError(err);
+      const errorTitle = selectedService ? "Error Updating Service" : "Error Creating Service";
+      toast.error(err, {
         title: errorTitle,
-        description: errorDescription,
-        status: "error",
         duration: 5000,
         isClosable: true,
-        position: "top",
       });
     } finally {
       setIsSubmitting(false);
@@ -1074,6 +1178,8 @@ export default function ServiceManagement() {
 
   const handleEditService = (service) => {
     setSelectedService(service);
+    setImageFiles([]);
+    setDeletedImages([]);
     setPolygonInput(service.polygon ? JSON.stringify(service.polygon, null, 2) : "");
     setNewService({
       serviceName: service.serviceName || "",
@@ -1235,8 +1341,8 @@ export default function ServiceManagement() {
           </Text>
         </HStack>
         <StatusBadge
-          colorScheme={cat.isActive ? "green" : "red"}
-          label={cat.isActive ? "Active" : "Inactive"}
+          colorScheme={cat.isActive !== false ? "green" : "red"}
+          label={cat.isActive !== false ? "Active" : "Inactive"}
           variant="subtle"
         />
       </Flex>
@@ -1245,7 +1351,6 @@ export default function ServiceManagement() {
       </Text>
       <MobileCardActions
         actions={[
-          { label: "View", icon: <FaEye />, colorScheme: "blue", onClick: () => handleViewCategory(cat) },
           { label: "Edit", icon: <FaEdit />, colorScheme: "teal", onClick: () => handleEditCategory(cat) },
           { label: "Delete", icon: <FaTrash />, colorScheme: "red", onClick: () => handleDeleteCategory(cat) },
         ]}
@@ -1266,8 +1371,8 @@ export default function ServiceManagement() {
           </Text>
         </VStack>
         <StatusBadge
-          colorScheme={service.isActive ? "green" : "red"}
-          label={service.isActive ? "Active" : "Inactive"}
+          colorScheme={service.isActive !== false ? "green" : "red"}
+          label={service.isActive !== false ? "Active" : "Inactive"}
           variant="subtle"
         />
       </Flex>
@@ -1280,7 +1385,6 @@ export default function ServiceManagement() {
 
       <MobileCardActions
         actions={[
-          { label: "View", icon: <FaEye />, colorScheme: "blue", onClick: () => handleViewService(service) },
           { label: "Edit", icon: <FaEdit />, colorScheme: "teal", onClick: () => handleEditService(service) },
           { label: "Delete", icon: <FaTrash />, colorScheme: "red", onClick: () => handleDeleteService(service) },
         ]}
@@ -1288,1013 +1392,91 @@ export default function ServiceManagement() {
     </MobileCard>
   );
 
-  // Render Form Views (Add/Edit Category/Service)
+  const handleToggleServiceStatus = async (service, nextActive) => {
+    try {
+      await updateService(service._id, { isActive: nextActive });
+      await dispatch(fetchServices({ force: true })).unwrap();
+      invalidateSharedKeys();
+      toast({
+        title: `Service ${nextActive ? "Activated" : "Deactivated"}`,
+        description: `"${service.serviceName || "Service"}" is now ${nextActive ? "active" : "inactive"}.`,
+        status: "success",
+        duration: 2500,
+        isClosable: true,
+      });
+    } catch (err) {
+      console.error("Failed to toggle service status:", err);
+      toast.error(err?.message || "Failed to update service status");
+      dispatch(fetchServices({ force: true }));
+    }
+  };
+
+  const handleToggleCategoryStatus = async (category, nextActive) => {
+    try {
+      await updateCategories(category._id, {
+        category: category.category || category.name,
+        description: category.description || "",
+        categoryType: "service",
+        isActive: nextActive,
+      });
+      await dispatch(fetchCategories({ categoryType: "service", force: true })).unwrap();
+      invalidateSharedKeys();
+      toast({
+        title: `Category ${nextActive ? "Activated" : "Deactivated"}`,
+        description: `"${category.category || category.name || "Category"}" is now ${nextActive ? "active" : "inactive"}.`,
+        status: "success",
+        duration: 2500,
+        isClosable: true,
+      });
+    } catch (err) {
+      console.error("Failed to toggle category status:", err);
+      toast.error(err?.message || "Failed to update category status");
+      dispatch(fetchCategories({ categoryType: "service", force: true }));
+    }
+  };
+
+  const handleAddServiceToCategory = (category) => {
+    setSelectedCategory(category);
+    setNewService({
+      ...initialService,
+      categoryId: category._id,
+    });
+    setImageFiles([]);
+    setDeletedImages([]);
+    setCurrentView("addService");
+  };
+
+  // Render Form Views (Decomposed Seam)
   if (currentView === "addCategory" || currentView === "editCategory" || currentView === "addService") {
     return (
-      <Flex
-        flexDirection="column"
-        pt={0}
-        minH="100%"
-        w="100%"
-       
-      >
-        <Card
-          bg="white"
-          shadow="xl"
-          display="flex"
-          flexDirection="column"
-          height="100%"
-          overflow="hidden"
-        >
-          <CardHeader bg="white" flexShrink={0}>
-            <Flex align="center" mb={4}>
-              <Button
-                variant="ghost"
-                leftIcon={<FaArrowLeft />}
-                onClick={handleBack}
-                mr={4}
-                color={customColor}
-                _hover={{ bg: `${customColor}10` }}
-                _active={{ bg: `${customColor}20` }}
-                size="sm"
-              >
-                Back
-              </Button>
-              <Heading size="md" color="gray.700">
-                {currentView === "addCategory" && "Add New Category"}
-                {currentView === "editCategory" && "Edit Category"}
-                {currentView === "addService" && (selectedService ? "Edit Service" : "Add New Service")}
-              </Heading>
-            </Flex>
-          </CardHeader>
-          <CardBody
-            bg="white"
-            flex="1"
-            display="flex"
-            flexDirection="column"
-            overflow="hidden"
-            p={0}
-          >
-            {/* Category Form */}
-            {(currentView === "addCategory" || currentView === "editCategory") && (
-              <Box flex="1" display="flex" flexDirection="column" overflow="hidden">
-                <Box
-                  flex="1"
-                  overflowY="auto"
-                  p={4}
-                 
-                >
-                  <FormControl mb="20px">
-                    <FormLabel htmlFor="category" color="gray.700" fontSize="sm">Category Name *</FormLabel>
-                    <Input
-                      id="category"
-                      placeholder="Enter category name"
-                      onChange={(e) => setNewCategory({ ...newCategory, category: e.target.value })}
-                      value={newCategory.category}
-                      borderColor={`${customColor}50`}
-                      _hover={{ borderColor: customColor }}
-                      _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                      bg="white"
-                      size="sm"
-                    />
-                  </FormControl>
-                  <FormControl mb="20px">
-                    <FormLabel htmlFor="description" color="gray.700" fontSize="sm">Description</FormLabel>
-                    <Textarea
-                      id="description"
-                      placeholder="Enter category description"
-                      onChange={(e) => setNewCategory({ ...newCategory, description: e.target.value })}
-                      value={newCategory.description}
-                      borderColor={`${customColor}50`}
-                      _hover={{ borderColor: customColor }}
-                      _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                      bg="white"
-                      rows={3}
-                      size="sm"
-                    />
-                  </FormControl>
-
-                  <FormControl mb="20px">
-                    <FormLabel color="gray.700" fontSize="sm">Category Image</FormLabel>
-                    <Flex direction="column" gap={3}>
-                      {newCategory.image && (
-                        <Box
-                          border="1px solid"
-                          borderColor="gray.200"
-                          borderRadius="md"
-                          p={2}
-                          width="fit-content"
-                          position="relative"
-                        >
-                          <Image
-                            src={newCategory.image}
-                            alt="Category Preview"
-                            boxSize="100px"
-                            objectFit="cover"
-                            borderRadius="md"
-                          />
-                          <IconButton
-                            icon={<FaTrash />}
-                            size="xs"
-                            colorScheme="red"
-                            position="absolute"
-                            top={-2}
-                            right={-2}
-                            borderRadius="full"
-                            onClick={() => setNewCategory(prev => ({ ...prev, image: "" }))}
-                            aria-label="Remove image"
-                          />
-                        </Box>
-                      )}
-                      <Box
-                        border="1px dashed"
-                        borderColor={customColor}
-                        borderRadius="md"
-                        p={4}
-                        textAlign="center"
-                        cursor="pointer"
-                        _hover={{ bg: `${customColor}05` }}
-                        position="relative"
-                      >
-                        {isSubmitting ? (
-                          <Skeleton h="20px" w="20px" borderRadius="full" />
-                        ) : (
-                          <>
-                            <Input
-                              type="file"
-                              accept="image/*"
-                              height="100%"
-                              width="100%"
-                              position="absolute"
-                              top="0"
-                              left="0"
-                              opacity="0"
-                              cursor="pointer"
-                              onChange={handleCategoryImageUpload}
-                              disabled={isSubmitting}
-                            />
-                            <Flex direction="column" align="center" justify="center" gap={2}>
-                              <Icon as={FaPlusCircle} w={6} h={6} color={customColor} />
-                              <Text fontSize="sm" color="gray.500">
-                                Click to upload category image
-                              </Text>
-                            </Flex>
-                          </>
-                        )}
-                      </Box>
-                    </Flex>
-                  </FormControl>
-
-                  <FormControl mb="20px">
-                    <Checkbox
-                      isChecked={newCategory.isActive}
-                      onChange={(e) => setNewCategory({ ...newCategory, isActive: e.target.checked })}
-                      colorScheme="green"
-                      size="sm"
-                    >
-                      Active Category
-                    </Checkbox>
-                  </FormControl>
-                </Box>
-
-                <Box
-                  p={4}
-                  borderTop="1px solid"
-                  borderColor="gray.100"
-                  bg="white"
-                  flexShrink={0}
-                >
-                  <Flex justify="flex-end" gap={4}>
-                    <Button
-                      variant="outline"
-                      onClick={handleResetCategory}
-                      borderColor="gray.300"
-                      color="gray.600"
-                      size="md"
-                      px={8}
-                      borderRadius="lg"
-                      _hover={{ bg: "gray.50", borderColor: "gray.400" }}
-                      _active={{ bg: "gray.100", borderColor: "gray.500" }}
-                    >
-                      Reset
-                    </Button>
-                    <Button
-                      bg={customColor}
-                      _hover={{ bg: "#006666", transform: "translateY(-1px)", boxShadow: "lg" }}
-                      _active={{ bg: "#004d4d", transform: "translateY(0)" }}
-                      color="white"
-                      onClick={currentView === "addCategory" ? handleSubmitCategory : handleUpdateCategory}
-                      isLoading={isSubmitting}
-                      size="md"
-                      px={10}
-                      borderRadius="lg"
-                      leftIcon={<FaPlusCircle />}
-                      transition="all 0.2s"
-                    >
-                      {currentView === "addCategory" ? "Create Category" : "Update Category"}
-                    </Button>
-                  </Flex>
-                </Box>
-              </Box>
-            )}
-
-            {/* Service Form */}
-            {currentView === "addService" && (
-              <Box
-                flex="1"
-                display="flex"
-                flexDirection="column"
-                overflow="hidden"
-                bg="transparent"
-              >
-                {/* Scrollable Form Container */}
-                <Box
-                  flex="1"
-                  overflowY="auto"
-                  overflowX="hidden"
-                 
-                  pr={2}
-                >
-                  <Box p={4}>
-                    <Grid templateColumns={["1fr", "1fr 1fr"]} gap={4} mb={4}>
-                      {/* Service Name */}
-                      <FormControl isRequired>
-                        <FormLabel color="gray.700" fontSize="sm">Service Name</FormLabel>
-                        <Input
-                          value={newService.serviceName}
-                          onChange={(e) => setNewService({ ...newService, serviceName: e.target.value })}
-                          placeholder="Enter service name"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                      </FormControl>
-
-                      {/* Category Selection */}
-                      <FormControl isRequired>
-                        <FormLabel color="gray.700" fontSize="sm">Category</FormLabel>
-                        <Select
-                          value={newService.categoryId}
-                          onChange={(e) => setNewService({ ...newService, categoryId: e.target.value })}
-                          placeholder="Select category"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        >
-                          {categories.map((cat) => (
-                            <option key={cat._id} value={cat._id}>{cat.category}</option>
-                          ))}
-                        </Select>
-                      </FormControl>
-                    </Grid>
-
-                    {/* Service Type and Pricing Type */}
-                    <Grid templateColumns={["1fr", "1fr 1fr"]} gap={4} mb={4}>
-                      <FormControl isRequired>
-                        <FormLabel color="gray.700" fontSize="sm">Service Type</FormLabel>
-                        <Select
-                          value={newService.serviceType}
-                          onChange={(e) => setNewService({ ...newService, serviceType: e.target.value })}
-                          placeholder="Select service type"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        >
-                          {serviceTypeOptions.map(type => (
-                            <option key={type} value={type}>{type}</option>
-                          ))}
-                        </Select>
-                      </FormControl>
-
-                      <FormControl isRequired>
-                        <FormLabel color="gray.700" fontSize="sm">Pricing Type</FormLabel>
-                        <Select
-                          value={newService.pricingType}
-                          onChange={(e) => setNewService({ ...newService, pricingType: e.target.value })}
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        >
-                          {pricingTypeOptions.map(type => (
-                            <option key={type} value={type}>{type}</option>
-                          ))}
-                        </Select>
-                      </FormControl>
-                    </Grid>
-
-                    {/* Pricing Details */}
-                    <Grid templateColumns={["1fr", "1fr 1fr", "repeat(3, 1fr)"]} gap={4} mb={4}>
-                      <FormControl isRequired>
-                        <FormLabel color="gray.700" fontSize="sm">Service Cost (₹)</FormLabel>
-                        <Input
-                          type="number"
-                          value={newService.serviceCost}
-                          onChange={(e) => setNewService({ ...newService, serviceCost: e.target.value })}
-                          placeholder="Enter service cost"
-                          min="0"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                      </FormControl>
-
-                      <FormControl>
-                        <FormLabel color="gray.700" fontSize="sm">Discount %</FormLabel>
-                        <Input
-                          type="number"
-                          value={newService.serviceDiscountPercentage}
-                          onChange={(e) => setNewService({ ...newService, serviceDiscountPercentage: e.target.value })}
-                          placeholder="Enter discount percentage"
-                          min="0"
-                          max="100"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                      </FormControl>
-
-                      <FormControl>
-                        <FormLabel color="gray.700" fontSize="sm">Commission %</FormLabel>
-                        <Input
-                          type="number"
-                          value={newService.commissionPercentage}
-                          onChange={(e) => setNewService({ ...newService, commissionPercentage: e.target.value })}
-                          placeholder="Enter commission percentage"
-                          min="0"
-                          max="100"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                          isDisabled
-                        />
-                      </FormControl>
-
-                      <FormControl>
-                        <FormLabel color="gray.700" fontSize="sm">Min. Visit Charge (₹)</FormLabel>
-                        <Input
-                          type="number"
-                          value={newService.minimumVisitCharge}
-                          onChange={(e) => setNewService({ ...newService, minimumVisitCharge: e.target.value })}
-                          placeholder="Minimum visit charge"
-                          min="0"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                      </FormControl>
-
-                      <FormControl>
-                        <FormLabel color="gray.700" fontSize="sm">Technician Amount (₹)</FormLabel>
-                        <Input
-                          type="number"
-                          value={newService.technicianAmount}
-                          // Allow editing or make read-only if strictly calculated
-                          onChange={(e) => setNewService({ ...newService, technicianAmount: e.target.value })}
-                          placeholder="Technician Amount"
-                          min="0"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                      </FormControl>
-                    </Grid>
-
-                    {/* Description */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">Description</FormLabel>
-                      <Textarea
-                        value={newService.description}
-                        onChange={(e) => setNewService({ ...newService, description: e.target.value })}
-                        placeholder="Enter service description"
-                        rows={3}
-                        borderColor={`${customColor}50`}
-                        _hover={{ borderColor: customColor }}
-                        _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                        bg="white"
-                        size="sm"
-                      />
-                    </FormControl>
-
-                    {/* What's Included */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">What's Included</FormLabel>
-                      <Flex mb={2} gap={2}>
-                        <Input
-                          value={whatIncludedInput}
-                          onChange={(e) => setWhatIncludedInput(e.target.value)}
-                          placeholder="Add what's included"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Button
-                          size="sm"
-                          onClick={handleAddWhatIncluded}
-                          leftIcon={<FaPlus />}
-                          variant="brand"
-                        >
-                          Add
-                        </Button>
-                      </Flex>
-                      <Flex wrap="wrap" gap={2}>
-                        {newService.whatIncluded.map((item, index) => (
-                          <Badge key={index} colorScheme="green" p={2}>
-                            {item}
-                            <IconButton
-                              aria-label="Remove item"
-                              icon={<FaTimes />}
-                              size="2xs"
-                              ml={2}
-                              onClick={() => handleRemoveWhatIncluded(index)}
-                              colorScheme="red"
-                              variant="ghost"
-                            />
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </FormControl>
-
-                    {/* What's Not Included */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">What's Not Included</FormLabel>
-                      <Flex mb={2} gap={2}>
-                        <Input
-                          value={whatNotIncludedInput}
-                          onChange={(e) => setWhatNotIncludedInput(e.target.value)}
-                          placeholder="Add what's not included"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Button
-                          size="sm"
-                          onClick={handleAddWhatNotIncluded}
-                          leftIcon={<FaPlus />}
-                          variant="brand"
-                        >
-                          Add
-                        </Button>
-                      </Flex>
-                      <Flex wrap="wrap" gap={2}>
-                        {newService.whatNotIncluded.map((item, index) => (
-                          <Badge key={index} colorScheme="red" p={2}>
-                            {item}
-                            <IconButton
-                              aria-label="Remove item"
-                              icon={<FaTimes />}
-                              size="2xs"
-                              ml={2}
-                              onClick={() => handleRemoveWhatNotIncluded(index)}
-                              colorScheme="red"
-                              variant="ghost"
-                            />
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </FormControl>
-
-                    {/* Service Highlights */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">Service Highlights</FormLabel>
-                      <Flex mb={2} gap={2}>
-                        <Input
-                          value={serviceHighlightsInput}
-                          onChange={(e) => setServiceHighlightsInput(e.target.value)}
-                          placeholder="Add service highlight"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Button
-                          size="sm"
-                          onClick={handleAddServiceHighlights}
-                          leftIcon={<FaPlus />}
-                          variant="brand"
-                        >
-                          Add
-                        </Button>
-                      </Flex>
-                      <Flex wrap="wrap" gap={2}>
-                        {newService.serviceHighlights.map((item, index) => (
-                          <Badge key={index} colorScheme="purple" p={2}>
-                            {item}
-                            <IconButton
-                              aria-label="Remove item"
-                              icon={<FaTimes />}
-                              size="2xs"
-                              ml={2}
-                              onClick={() => handleRemoveServiceHighlights(index)}
-                              colorScheme="red"
-                              variant="ghost"
-                            />
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </FormControl>
-
-                    {/* New Array Fields: FAQ, Brands, Rectify, Faults, Tools, Checklist */}
-
-                    {/* Frequently Asked Questions */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">Frequently Asked Questions</FormLabel>
-                      <Flex mb={2} gap={2}>
-                        <Input
-                          value={faqInput}
-                          onChange={(e) => setFaqInput(e.target.value)}
-                          placeholder="Add FAQ"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Button
-                          size="sm"
-                          onClick={() => handleAddArrayItem('frequentlyAskedQuestions', faqInput, setFaqInput)}
-                          leftIcon={<FaPlus />}
-                          variant="brand"
-                        >
-                          Add
-                        </Button>
-                      </Flex>
-                      <Flex wrap="wrap" gap={2}>
-                        {newService.frequentlyAskedQuestions?.map((item, index) => (
-                          <Badge key={index} colorScheme="blue" p={2} whiteSpace="normal" textAlign="left">
-                            {item}
-                            <IconButton
-                              aria-label="Remove item"
-                              icon={<FaTimes />}
-                              size="2xs"
-                              ml={2}
-                              onClick={() => handleRemoveArrayItem('frequentlyAskedQuestions', index)}
-                              colorScheme="red"
-                              variant="ghost"
-                            />
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </FormControl>
-
-                    {/* Supported Brands */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">Supported Brands</FormLabel>
-                      <Flex mb={2} gap={2}>
-                        <Input
-                          value={brandsInput}
-                          onChange={(e) => setBrandsInput(e.target.value)}
-                          placeholder="Add brand (e.g. LG, Samsung)"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Button
-                          size="sm"
-                          onClick={() => handleAddArrayItem('supportedBrands', brandsInput, setBrandsInput)}
-                          leftIcon={<FaPlus />}
-                          variant="brand"
-                        >
-                          Add
-                        </Button>
-                      </Flex>
-                      <Flex wrap="wrap" gap={2}>
-                        {newService.supportedBrands?.map((item, index) => (
-                          <Badge key={index} colorScheme="teal" p={2}>
-                            {item}
-                            <IconButton
-                              aria-label="Remove item"
-                              icon={<FaTimes />}
-                              size="2xs"
-                              ml={2}
-                              onClick={() => handleRemoveArrayItem('supportedBrands', index)}
-                              colorScheme="red"
-                              variant="ghost"
-                            />
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </FormControl>
-
-                    {/* Service Checklist */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">Service Checklist</FormLabel>
-                      <Flex mb={2} gap={2}>
-                        <Input
-                          value={checklistInput}
-                          onChange={(e) => setChecklistInput(e.target.value)}
-                          placeholder="Add checklist item"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Button
-                          size="sm"
-                          onClick={() => handleAddArrayItem('serviceChecklist', checklistInput, setChecklistInput)}
-                          leftIcon={<FaPlus />}
-                          variant="brand"
-                        >
-                          Add
-                        </Button>
-                      </Flex>
-                      <Flex wrap="wrap" gap={2}>
-                        {newService.serviceChecklist?.map((item, index) => (
-                          <Badge key={index} colorScheme="cyan" p={2}>
-                            {item}
-                            <IconButton
-                              aria-label="Remove item"
-                              icon={<FaTimes />}
-                              size="2xs"
-                              ml={2}
-                              onClick={() => handleRemoveArrayItem('serviceChecklist', index)}
-                              colorScheme="red"
-                              variant="ghost"
-                            />
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </FormControl>
-
-                    {/* Rectify Method */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">Rectify Method</FormLabel>
-                      <Flex mb={2} gap={2}>
-                        <Input
-                          value={rectifyInput}
-                          onChange={(e) => setRectifyInput(e.target.value)}
-                          placeholder="Add rectify method"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Button
-                          size="sm"
-                          onClick={() => handleAddArrayItem('rectifyMethod', rectifyInput, setRectifyInput)}
-                          leftIcon={<FaPlus />}
-                          variant="brand"
-                        >
-                          Add
-                        </Button>
-                      </Flex>
-                      <Flex wrap="wrap" gap={2}>
-                        {newService.rectifyMethod?.map((item, index) => (
-                          <Badge key={index} colorScheme="orange" p={2}>
-                            {item}
-                            <IconButton
-                              aria-label="Remove item"
-                              icon={<FaTimes />}
-                              size="2xs"
-                              ml={2}
-                              onClick={() => handleRemoveArrayItem('rectifyMethod', index)}
-                              colorScheme="red"
-                              variant="ghost"
-                            />
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </FormControl>
-
-                    {/* Fault Reasons */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">Fault Reasons</FormLabel>
-                      <Flex mb={2} gap={2}>
-                        <Input
-                          value={faultInput}
-                          onChange={(e) => setFaultInput(e.target.value)}
-                          placeholder="Add fault reason"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Button
-                          size="sm"
-                          onClick={() => handleAddArrayItem('faultReasons', faultInput, setFaultInput)}
-                          leftIcon={<FaPlus />}
-                          variant="brand"
-                        >
-                          Add
-                        </Button>
-                      </Flex>
-                      <Flex wrap="wrap" gap={2}>
-                        {newService.faultReasons?.map((item, index) => (
-                          <Badge key={index} colorScheme="red" variant="subtle" p={2}>
-                            {item}
-                            <IconButton
-                              aria-label="Remove item"
-                              icon={<FaTimes />}
-                              size="2xs"
-                              ml={2}
-                              onClick={() => handleRemoveArrayItem('faultReasons', index)}
-                              colorScheme="red"
-                              variant="ghost"
-                            />
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </FormControl>
-
-                    {/* Tools & Equipments */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">Tools & Equipments</FormLabel>
-                      <Flex mb={2} gap={2}>
-                        <Input
-                          value={toolsInput}
-                          onChange={(e) => setToolsInput(e.target.value)}
-                          placeholder="Add tool/equipment"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Button
-                          size="sm"
-                          onClick={() => handleAddArrayItem('toolsEquipments', toolsInput, setToolsInput)}
-                          leftIcon={<FaPlus />}
-                          variant="brand"
-                        >
-                          Add
-                        </Button>
-                      </Flex>
-                      <Flex wrap="wrap" gap={2}>
-                        {newService.toolsEquipments?.map((item, index) => (
-                          <Badge key={index} colorScheme="gray" p={2}>
-                            {item}
-                            <IconButton
-                              aria-label="Remove item"
-                              icon={<FaTimes />}
-                              size="2xs"
-                              ml={2}
-                              onClick={() => handleRemoveArrayItem('toolsEquipments', index)}
-                              colorScheme="red"
-                              variant="ghost"
-                            />
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </FormControl>
-
-                    {/* Additional Details */}
-                    <Box mb={4}>
-                      <FormControl>
-                        <FormLabel color="gray.700" fontSize="sm">Service Warranty</FormLabel>
-                        <Input
-                          value={newService.serviceWarranty}
-                          onChange={(e) => setNewService({ ...newService, serviceWarranty: e.target.value })}
-                          placeholder="e.g., 15 days service warranty"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                      </FormControl>
-                    </Box>
-
-                    {/* Checkboxes */}
-                    <Grid templateColumns={["1fr", "1fr 1fr 1fr"]} gap={4} mb={4}>
-                      <FormControl>
-                        <Checkbox
-                          isChecked={newService.requiresSpareParts}
-                          onChange={(e) => setNewService({ ...newService, requiresSpareParts: e.target.checked })}
-                          colorScheme="blue"
-                          size="sm"
-                        >
-                          Requires Spare Parts
-                        </Checkbox>
-                      </FormControl>
-
-                      <FormControl>
-                        <Checkbox
-                          isChecked={newService.zoneRestricted}
-                          onChange={(e) => setNewService({ ...newService, zoneRestricted: e.target.checked })}
-                          colorScheme="blue"
-                          size="sm"
-                        >
-                          Restrict to Zones
-                        </Checkbox>
-                      </FormControl>
-
-                      <FormControl>
-                        <Checkbox
-                          isChecked={newService.siteVisitRequired}
-                          onChange={(e) => setNewService({ ...newService, siteVisitRequired: e.target.checked })}
-                          colorScheme="blue"
-                          size="sm"
-                        >
-                          Site Visit Required
-                        </Checkbox>
-                      </FormControl>
-
-                      <FormControl>
-                        <Checkbox
-                          isChecked={newService.isActive}
-                          onChange={(e) => setNewService({ ...newService, isActive: e.target.checked })}
-                          colorScheme="green"
-                          size="sm"
-                        >
-                          Active Service
-                        </Checkbox>
-                      </FormControl>
-                    </Grid>
-
-                    {/* Additional Checkboxes */}
-                    <Grid templateColumns={["1fr", "1fr 1fr"]} gap={4} mb={4}>
-                      <FormControl>
-                        <Checkbox
-                          isChecked={newService.isPopular}
-                          onChange={(e) => setNewService({ ...newService, isPopular: e.target.checked })}
-                          colorScheme="orange"
-                          size="sm"
-                        >
-                          Popular Service
-                        </Checkbox>
-                      </FormControl>
-
-                      <FormControl>
-                        <Checkbox
-                          isChecked={newService.isRecommended}
-                          onChange={(e) => setNewService({ ...newService, isRecommended: e.target.checked })}
-                          colorScheme="teal"
-                          size="sm"
-                        >
-                          Recommended Service
-                        </Checkbox>
-                      </FormControl>
-                    </Grid>
-
-                    {/* Service Duration & Scheduling Estimation */}
-                    <Grid templateColumns={["1fr", "1fr 1fr"]} gap={4} mb={4}>
-                      <FormControl isRequired>
-                        <FormLabel color="gray.700" fontSize="sm">
-                          Estimated Service Duration (Minutes)
-                        </FormLabel>
-                        <Input
-                          type="number"
-                          min={15}
-                          max={480}
-                          step={15}
-                          value={newService.durationMinutes !== undefined ? newService.durationMinutes : 60}
-                          onChange={(e) => {
-                            const mins = parseInt(e.target.value, 10) || 15;
-                            const autoLabel = mins >= 60 
-                              ? (mins % 60 === 0 ? `${mins / 60} hr${mins / 60 > 1 ? 's' : ''}` : `${Math.floor(mins / 60)} hr ${mins % 60} mins`)
-                              : `${mins} mins`;
-                            setNewService({
-                              ...newService,
-                              durationMinutes: mins,
-                              duration: autoLabel,
-                            });
-                          }}
-                          placeholder="e.g., 60"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Text fontSize="xs" color="gray.500" mt={1}>
-                          Used for scheduling slot feasibility, booking overlap checks & travel buffer (15–480 mins).
-                        </Text>
-                      </FormControl>
-
-                      <FormControl>
-                        <FormLabel color="gray.700" fontSize="sm">
-                          Display Duration (Customer Label)
-                        </FormLabel>
-                        <Input
-                          value={newService.duration}
-                          onChange={(e) => setNewService({ ...newService, duration: e.target.value })}
-                          placeholder="e.g., 60 mins or 1–2 hours"
-                          borderColor={`${customColor}50`}
-                          _hover={{ borderColor: customColor }}
-                          _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                          bg="white"
-                          size="sm"
-                        />
-                        <Text fontSize="xs" color="gray.500" mt={1}>
-                          Customer-facing time estimate displayed in the app.
-                        </Text>
-                      </FormControl>
-                    </Grid>
-
-                    {/* Image Upload */}
-                    <FormControl mb={4}>
-                      <FormLabel color="gray.700" fontSize="sm">Service Images</FormLabel>
-                      <Input
-                        type="file"
-                        multiple
-                        accept="image/*"
-                        onChange={handleServiceImageUpload}
-                        borderColor={`${customColor}50`}
-                        _hover={{ borderColor: customColor }}
-                        _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                        bg="white"
-                        size="sm"
-                        mb={3}
-                      />
-
-                      {newService.serviceImages && newService.serviceImages.length > 0 && (
-                        <Flex wrap="wrap" gap={3}>
-                          {newService.serviceImages.map((img, index) => (
-                            <Box key={index} position="relative">
-                              <Image
-                                src={img.url || img.preview || img}
-                                alt={`Service image ${index + 1}`}
-                                boxSize="50px"
-                                objectFit="cover"
-                                borderRadius="md"
-                              />
-                              <IconButton
-                                aria-label="Remove image"
-                                icon={<FaTrash />}
-                                size="xs"
-                                colorScheme="red"
-                                position="absolute"
-                                top={-1}
-                                right={-1}
-                                onClick={() => handleRemoveServiceImage(index)}
-                              />
-                            </Box>
-                          ))}
-                        </Flex>
-                      )}
-                    </FormControl>
-                  </Box>
-                </Box>
-
-                {/* Fixed Footer with Buttons */}
-                <Box
-                  p={6}
-                  borderTop="1px solid"
-                  borderColor={`${customColor}20`}
-                  bg="white"
-                  boxShadow="0 -4px 6px -1px rgba(0, 0, 0, 0.05)"
-                  flexShrink={0}
-                >
-                  <Flex justify="flex-end" gap={4}>
-                    <Button
-                      variant="outline"
-                      onClick={handleResetService}
-                      borderColor="gray.300"
-                      color="gray.600"
-                      size="md"
-                      px={8}
-                      borderRadius="lg"
-                      _hover={{ bg: "gray.50", borderColor: "gray.400" }}
-                      _active={{ bg: "gray.100", borderColor: "gray.500" }}
-                    >
-                      Reset
-                    </Button>
-
-                    <Button
-                      variant="brand"
-                      onClick={handleSubmitService}
-                      isLoading={isSubmitting}
-                      size="md"
-                      px={10}
-                      borderRadius="lg"
-                      leftIcon={selectedService ? <FaEdit /> : <FaPlusCircle />}
-                    >
-                      {selectedService ? "Update Service" : "Create Service"}
-                    </Button>
-                  </Flex>
-                </Box>
-              </Box>
-            )}
-          </CardBody>
-        </Card>
-      </Flex >
+      <CategoryServiceEditor
+        currentView={currentView}
+        customColor={customColor}
+        handleBack={handleBack}
+        selectedService={selectedService}
+        newCategory={newCategory}
+        setNewCategory={setNewCategory}
+        handleCategoryImageUpload={handleCategoryImageUpload}
+        handleRemoveCategoryImg={handleRemoveCategoryImg}
+        handleSubmitCategory={handleSubmitCategory}
+        handleUpdateCategory={handleUpdateCategory}
+        isSubmitting={isSubmitting}
+        newService={newService}
+        setNewService={setNewService}
+        categories={categories}
+        selectedCategory={selectedCategory}
+        setSelectedCategory={setSelectedCategory}
+        serviceTypeOptions={serviceTypeOptions}
+        pricingTypeOptions={pricingTypeOptions}
+        imageFiles={imageFiles}
+        setImageFiles={setImageFiles}
+        setDeletedImages={setDeletedImages}
+        handleSubmitService={handleSubmitService}
+        gstPercentage={gstPercentage}
+        setGstPercentage={setGstPercentage}
+        formError={formError}
+        onClearError={() => setFormError(null)}
+      />
     );
   }
 
@@ -2307,132 +1489,112 @@ export default function ServiceManagement() {
       w="100%"
      
     >
-      {/* Fixed Statistics Cards */}
-      <Box
-        position={{ base: "static", md: "sticky" }}
-        top={{ base: "0", md: "64px" }}
-        zIndex="900"
-        bg="gray.50"
-        flexShrink={0}
-        p={{ base: 1, md: 4 }}
-        pt={{ base: 1, md: 2 }}
-        pb={{ base: 2, md: 3 }}
-      >
-        <Grid
-          templateColumns={{ base: "1fr 1fr", md: "1fr 1fr 1fr 1fr" }}
-          gap={{ base: "8px", md: "12px" }}
-          mb={{ base: "10px", md: "14px" }}
-        >
-          {/* 1. All Categories */}
-          <Card
-            minH={{ base: "65px", md: "75px" }}
-            borderRadius="20px"
-            cursor="pointer"
-            onClick={() => setCurrentView("categories")}
-            p={0}
-            {...getSkeuomorphicCardStyle(false, currentView === "categories", customColor)}
-          >
-            <CardBody p={{ base: 2.5, md: 3.5 }}>
-              <Flex align="center" justify="space-between" w="100%">
-                <Stat me="auto">
-                  <StatLabel fontSize={{ base: "xs", md: "sm" }} color="gray.600" fontWeight="bold" pb="2px">
-                    All Categories
-                  </StatLabel>
-                  <StatNumber fontSize={{ base: "md", md: "lg" }} color={textColor} fontWeight="800">
-                    {isLoadingCategories ? <Skeleton h="20px" w="40px" display="inline-block" /> : categories.length}
-                  </StatNumber>
-                </Stat>
-                <IconBox h={{ base: "36px", md: "42px" }} w={{ base: "36px", md: "42px" }} flexShrink={0} ml={2} {...getSkeuomorphicIconBoxStyle(customColor)}>
-                  <Icon as={MdCategory} boxSize={{ base: "18px", md: "20px" }} color="white" sx={skeuomorphicIconFilter} />
-                </IconBox>
-              </Flex>
-            </CardBody>
-          </Card>
+      {/* Header, KPI Cards & Navigation */}
+      <Box flexShrink={0} p={{ base: 2, md: 4 }} pb={2}>
+        <PageHeader
+          title="Service Management"
+          subtitle="Manage service categories, catalog offerings, pricing, and technician workflows"
+          mb={4}
+          actions={
+            <HStack spacing={2}>
+              <Button
+                size="sm"
+                variant="outline"
+                borderRadius="8px"
+                leftIcon={<FaMoneyBillWave />}
+                fontWeight="600"
+                onClick={() => setIsGstModalOpen(true)}
+              >
+                GST Settings
+              </Button>
+              <RefreshButton
+                onClick={handleRefreshAllData}
+                isLoading={isLoadingData || isRefreshing}
+                size="sm"
+                aria-label="Refresh service catalog"
+              />
+              <Button
+                size="sm"
+                colorScheme="teal"
+                borderRadius="8px"
+                leftIcon={<FaPlusCircle />}
+                fontWeight="600"
+                onClick={() => {
+                  if (currentView === "categories") {
+                    setCurrentView("addCategory");
+                  } else {
+                    setSelectedService(null);
+                    setNewService(initialService);
+                    setWhatIncludedInput("");
+                    setWhatNotIncludedInput("");
+                    setServiceHighlightsInput("");
+                    setImageFiles([]);
+                    setDeletedImages([]);
+                    setCurrentView("addService");
+                  }
+                }}
+              >
+                {currentView === "categories" ? "Add Service Category" : "Add Service"}
+              </Button>
+            </HStack>
+          }
+        />
 
-          {/* 2. All Services */}
-          <Card
-            minH={{ base: "65px", md: "75px" }}
-            borderRadius="20px"
-            cursor="pointer"
-            onClick={() => setCurrentView("services")}
-            p={0}
-            {...getSkeuomorphicCardStyle(false, currentView === "services", customColor)}
-          >
-            <CardBody p={{ base: 2.5, md: 3.5 }}>
-              <Flex align="center" justify="space-between" w="100%">
-                <Stat me="auto">
-                  <StatLabel fontSize={{ base: "xs", md: "sm" }} color="gray.600" fontWeight="bold" pb="2px">
-                    All Services
-                  </StatLabel>
-                  <StatNumber fontSize={{ base: "md", md: "lg" }} color={textColor} fontWeight="800">
-                    {isLoadingServices ? <Skeleton h="20px" w="40px" display="inline-block" /> : services.length}
-                  </StatNumber>
-                </Stat>
-                <IconBox h={{ base: "36px", md: "42px" }} w={{ base: "36px", md: "42px" }} flexShrink={0} ml={2} {...getSkeuomorphicIconBoxStyle("blue.500")}>
-                  <Icon as={FaCheckCircle} boxSize={{ base: "18px", md: "20px" }} color="white" sx={skeuomorphicIconFilter} />
-                </IconBox>
-              </Flex>
-            </CardBody>
-          </Card>
+        {/* 4 Pure KPI Metric Cards */}
+        <SimpleGrid columns={{ base: 1, sm: 2, md: 4 }} spacing={3} mb={4}>
+          <KpiCard
+            title="Service Categories"
+            value={isLoadingCategories ? "..." : categories.length}
+            footnote="Active service categories"
+            icon={MdCategory}
+            iconBg="teal.50"
+            iconColor="teal.600"
+          />
+          <KpiCard
+            title="Total Services"
+            value={isLoadingServices ? "..." : services.length}
+            footnote="Catalog service offerings"
+            icon={FaCheckCircle}
+            iconBg="blue.50"
+            iconColor="blue.600"
+          />
+          <KpiCard
+            title="Active Services"
+            value={isLoadingServices ? "..." : stats.activeServices}
+            footnote={`${stats.popularServices} flagged as popular`}
+            icon={FaChartLine}
+            iconBg="purple.50"
+            iconColor="purple.600"
+          />
+          <KpiCard
+            title="Platform Revenue"
+            value={
+              isLoadingServices
+                ? "..."
+                : `₹${Number(stats.totalRevenue || 0).toLocaleString("en-IN")}`
+            }
+            footnote="Catalog offerings value"
+            icon={MdAttachMoney}
+            iconBg="green.50"
+            iconColor="green.600"
+          />
+        </SimpleGrid>
 
-          {/* 3. Active Services */}
-          <Card
-            minH={{ base: "65px", md: "75px" }}
-            borderRadius="20px"
-            cursor="pointer"
-            onClick={() => setCurrentView("serviceAnalysis")}
-            p={0}
-            {...getSkeuomorphicCardStyle(false, currentView === "serviceAnalysis" || currentView === "revenueAnalysis", customColor)}
-          >
-            <CardBody p={{ base: 2.5, md: 3.5 }}>
-              <Flex align="center" justify="space-between" w="100%">
-                <Stat me="auto">
-                  <StatLabel fontSize={{ base: "xs", md: "sm" }} color="gray.600" fontWeight="bold" pb="2px">
-                    Active Services
-                  </StatLabel>
-                  <StatNumber fontSize={{ base: "md", md: "lg" }} color={textColor} fontWeight="800">
-                    {isLoadingServices ? <Skeleton h="20px" w="40px" display="inline-block" /> : stats.activeServices}
-                  </StatNumber>
-                  <Text fontSize="10px" color="gray.500" mt={0.5}>
-                    {stats.popularServices} popular
-                  </Text>
-                </Stat>
-                <IconBox h={{ base: "36px", md: "42px" }} w={{ base: "36px", md: "42px" }} flexShrink={0} ml={2} {...getSkeuomorphicIconBoxStyle("teal.500")}>
-                  <Icon as={FaChartLine} boxSize={{ base: "18px", md: "20px" }} color="white" sx={skeuomorphicIconFilter} />
-                </IconBox>
-              </Flex>
-            </CardBody>
-          </Card>
-
-          {/* 4. Total Revenue */}
-          <Card
-            minH={{ base: "65px", md: "75px" }}
-            borderRadius="20px"
-            cursor="pointer"
-            onClick={() => setCurrentView("revenueAnalysis")}
-            p={0}
-            {...getSkeuomorphicCardStyle(false, currentView === "revenueAnalysis", customColor)}
-          >
-            <CardBody p={{ base: 2.5, md: 3.5 }}>
-              <Flex align="center" justify="space-between" w="100%">
-                <Stat me="auto">
-                  <StatLabel fontSize={{ base: "xs", md: "sm" }} color="gray.600" fontWeight="bold" pb="2px">
-                    Total Revenue
-                  </StatLabel>
-                  <StatNumber fontSize={{ base: "md", md: "lg" }} color="green.600" fontWeight="800">
-                    {isLoadingServices ? <Skeleton h="20px" w="40px" display="inline-block" /> : `₹${stats.totalRevenue.toLocaleString()}`}
-                  </StatNumber>
-                  <Text fontSize="10px" color="green.600" mt={0.5}>
-                    {services.length} services
-                  </Text>
-                </Stat>
-                <IconBox h={{ base: "36px", md: "42px" }} w={{ base: "36px", md: "42px" }} flexShrink={0} ml={2} {...getSkeuomorphicIconBoxStyle("green.500")}>
-                  <Icon as={FaChartLine} boxSize={{ base: "18px", md: "20px" }} color="white" sx={skeuomorphicIconFilter} />
-                </IconBox>
-              </Flex>
-            </CardBody>
-          </Card>
-        </Grid>
+        {/* Accessible Segmented Tab Switcher */}
+        <Box mb={2}>
+          <SegmentedTabs
+            activeTab={
+              currentView === "revenueAnalysis" ? "serviceAnalysis" : currentView
+            }
+            onChange={(tabId) => setCurrentView(tabId)}
+            storageKey="admin_service_management_active_tab"
+            tabs={[
+              { id: "categories", label: "Service Categories", count: categories.length },
+              { id: "services", label: "Services", count: services.length },
+              { id: "serviceAnalysis", label: "Service Insights" },
+            ]}
+          />
+        </Box>
       </Box>
 
       {/* Scrollable Table Container */}
@@ -2452,116 +1614,106 @@ export default function ServiceManagement() {
           maxH="100%"
           overflow="hidden"
         >
-          {/* Fixed Table Header */}
+          {/* Clean Table Toolbar (No horizontal overflow at 1280px) */}
           <CardHeader
             p="10px 16px"
-            pb="8px"
             bg="white"
             flexShrink={0}
             borderBottom="1px solid"
-            borderColor={`${customColor}20`}
+            borderColor="gray.100"
           >
             <Flex
-              flexDirection={{ base: "column", sm: "row" }}
+              direction={{ base: "column", sm: "row" }}
               justify="space-between"
               align={{ base: "stretch", sm: "center" }}
               gap={3}
             >
-              {/* Title */}
-              <Heading size="sm" flexShrink={0} color="gray.700">
-                {currentView === "categories" && "🏷️ Categories"}
-                {currentView === "services" && "🛠️ Services"}
-                {currentView === "serviceAnalysis" && "📊 Service Analysis"}
-                {currentView === "revenueAnalysis" && "📈 Revenue Analysis"}
-              </Heading>
+              <HStack spacing={2} align="center">
+                <Heading size="xs" color="gray.700" fontWeight="700">
+                  {currentView === "categories"
+                    ? "Service Categories"
+                    : currentView === "services"
+                    ? "Service Offerings"
+                    : "Service Insights"}
+                </Heading>
+                <Badge colorScheme="gray" variant="subtle" fontSize="2xs" borderRadius="full">
+                  {currentView === "categories"
+                    ? `${filteredCategories.length} service categories`
+                    : currentView === "services"
+                    ? `${filteredServices.length} services`
+                    : "Analytics"}
+                </Badge>
+              </HStack>
 
-              {/* Search Bar - Only show for categories and services */}
+              {/* Search Bar & Refresh */}
               {(currentView === "categories" || currentView === "services") && (
                 <Flex
                   align="center"
+                  gap={2}
                   flex={{ base: "none", sm: "1" }}
-                  maxW={{ base: "100%", sm: "350px" }}
-                  minW={{ base: "0", sm: "200px" }}
-                  w="100%"
+                  maxW={{ base: "100%", sm: "520px" }}
+                  justify="flex-end"
                 >
                   <Input
                     placeholder={
                       currentView === "categories"
-                        ? "Search categories..."
-                        : "Search services..."
+                        ? "Search service categories..."
+                        : "Search by service name..."
                     }
                     value={searchTerm}
                     onChange={handleSearchChange}
                     size="sm"
-                    mr={2}
-                    borderColor={`${customColor}50`}
-                    _hover={{ borderColor: customColor }}
-                    _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
+                    borderRadius="8px"
                     bg="white"
-                    fontSize="sm"
+                    borderColor="gray.200"
+                    _focus={{ borderColor: "teal.500", boxShadow: "0 0 0 1px #0F766E" }}
+                    fontSize="xs"
+                    maxW={{ base: "100%", sm: "240px" }}
                   />
-                  <Icon as={FaSearch} color="gray.400" boxSize={3} />
-                  {searchTerm && (
+
+                  {currentView === "services" && (
+                    <Select
+                      placeholder="All Categories"
+                      value={serviceCategoryFilter}
+                      onChange={(e) => setServiceCategoryFilter(e.target.value)}
+                      size="sm"
+                      borderRadius="8px"
+                      maxW="160px"
+                      borderColor="gray.200"
+                      fontSize="xs"
+                    >
+                      {categories.map((cat) => (
+                        <option key={cat._id} value={cat._id}>
+                          {cat.category || cat.name}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+
+                  {(searchTerm || serviceCategoryFilter) && (
                     <Button
                       size="sm"
-                      ml={2}
-                      onClick={handleClearSearch}
-                      bg="white"
-                      color={customColor}
-                      border="1px"
-                      borderColor={customColor}
-                      _hover={{ bg: customColor, color: "white" }}
-                      _active={{ bg: "#004d4d", color: "white" }}
+                      variant="ghost"
+                      colorScheme="gray"
+                      onClick={() => {
+                        handleClearSearch();
+                        setServiceCategoryFilter("");
+                      }}
                       fontSize="xs"
                       px={2}
+                      h="32px"
                     >
                       Clear
                     </Button>
                   )}
+
+                  <RefreshButton
+                    iconOnly
+                    isLoading={isLoadingData}
+                    onClick={fetchData}
+                    aria-label="Refresh services and categories"
+                  />
                 </Flex>
-              )}
-
-              {(currentView === "categories" || currentView === "services") && (
-                <RefreshButton
-                  iconOnly
-                  isLoading={isLoadingData}
-                  onClick={fetchData}
-                  aria-label="Refresh services and categories"
-                  color={customColor}
-                  borderColor={`${customColor}50`}
-                  _hover={{ bg: `${customColor}10`, borderColor: customColor }}
-                  _active={{ bg: `${customColor}20`, borderColor: customColor }}
-                />
-              )}
-
-              {/* Add Button - Only show for categories and services */}
-              {(currentView === "categories" || currentView === "services") && (
-                <Button
-                  bg={customColor}
-                  _hover={{ bg: customHoverColor }}
-                  _active={{ bg: "#004d4d" }}
-                  color="white"
-                  onClick={() => {
-                    if (currentView === "categories") {
-                      setCurrentView("addCategory");
-                    } else {
-                      setSelectedService(null);
-                      setNewService(initialService);
-                      setWhatIncludedInput("");
-                      setWhatNotIncludedInput("");
-                      setServiceHighlightsInput("");
-                      setCurrentView("addService");
-                    }
-                  }}
-                  fontSize="sm"
-                  borderRadius="6px"
-                  flexShrink={0}
-                  leftIcon={<FaPlusCircle />}
-                  size="sm"
-                  px={3}
-                >
-                  {currentView === "categories" ? "Add Category" : "Add Service"}
-                </Button>
               )}
             </Flex>
           </CardHeader>
@@ -2580,7 +1732,7 @@ export default function ServiceManagement() {
                   compact
                   error={loadError}
                   title="Could not load service data"
-                  onRetry={fetchData}
+                  onRetry={handleRefreshAllData}
                 />
               </Box>
             ) : isLoadingData ? (
@@ -2645,12 +1797,16 @@ export default function ServiceManagement() {
                               key: "status",
                               label: "Status",
                               align: "center",
-                              width: "120px",
+                              width: "140px",
                               cell: (cat) => (
-                                <StatusBadge
-                                  colorScheme={cat.isActive ? "green" : "red"}
-                                  label={cat.isActive ? "Active" : "Inactive"}
-                                  variant="subtle"
+                                <InlineStatusSwitch
+                                  isActive={cat.isActive !== false}
+                                  onToggle={(nextActive) => handleToggleCategoryStatus(cat, nextActive)}
+                                  itemName={cat.category || cat.name}
+                                  itemType="category"
+                                  needsConfirmationOnDeactivate={true}
+                                  impactStatement="Disabling this category will hide all its services from customer booking."
+                                  size="sm"
                                 />
                               ),
                             },
@@ -2658,47 +1814,53 @@ export default function ServiceManagement() {
                               key: "actions",
                               label: "Actions",
                               align: "right",
-                              width: "150px",
+                              width: "160px",
                               thProps: { pr: 6 },
                               cell: (cat) => (
-                                <Flex gap={2} justify="flex-end">
-                                  <IconButton
-                                    aria-label="View category"
-                                    icon={<FaEye />}
-                                    bg="white"
-                                    color="blue.500"
-                                    border="1px"
-                                    borderColor="blue.500"
-                                    _hover={{ bg: "blue.500", color: "white" }}
-                                    _active={{ bg: "blue.600", color: "white" }}
-                                    size="xs"
-                                    onClick={() => handleViewCategory(cat)}
-                                  />
-                                  <IconButton
-                                    aria-label="Edit category"
-                                    icon={<FaEdit />}
-                                    bg="white"
-                                    color={customColor}
-                                    border="1px"
-                                    borderColor={customColor}
-                                    _hover={{ bg: customColor, color: "white" }}
-                                    _active={{ bg: "#004d4d", color: "white" }}
-                                    size="xs"
-                                    onClick={() => handleEditCategory(cat)}
-                                  />
-                                  <IconButton
-                                    aria-label="Delete category"
-                                    icon={<FaTrash />}
-                                    bg="white"
-                                    color="red.500"
-                                    border="1px"
-                                    borderColor="red.500"
-                                    _hover={{ bg: "red.500", color: "white" }}
-                                    _active={{ bg: "red.600", color: "white" }}
-                                    size="xs"
-                                    onClick={() => handleDeleteCategory(cat)}
-                                  />
-                                </Flex>
+                                <HStack spacing={1.5} justify="flex-end">
+                                  <Tooltip label="Edit Category" fontSize="2xs">
+                                    <IconButton
+                                      aria-label="Edit category"
+                                      icon={<FaEdit />}
+                                      bg="white"
+                                      color={customColor}
+                                      border="1px"
+                                      borderColor={customColor}
+                                      _hover={{ bg: customColor, color: "white" }}
+                                      size="xs"
+                                      onClick={() => handleEditCategory(cat)}
+                                    />
+                                  </Tooltip>
+                                  <Menu isLazy placement="bottom-end">
+                                    <MenuButton
+                                      as={IconButton}
+                                      aria-label="More actions"
+                                      icon={<FaEllipsisV />}
+                                      bg="white"
+                                      border="1px"
+                                      borderColor="gray.200"
+                                      _hover={{ bg: "gray.50" }}
+                                      size="xs"
+                                    />
+                                    <MenuList minW="180px" shadow="lg" zIndex={20}>
+                                      <MenuItem
+                                        icon={<FaPlus />}
+                                        fontSize="xs"
+                                        onClick={() => handleAddServiceToCategory(cat)}
+                                      >
+                                        Add service to category
+                                      </MenuItem>
+                                      <MenuItem
+                                        icon={<FaTrash />}
+                                        fontSize="xs"
+                                        color="red.500"
+                                        onClick={() => handleDeleteCategory(cat)}
+                                      >
+                                        Delete category
+                                      </MenuItem>
+                                    </MenuList>
+                                  </Menu>
+                                </HStack>
                               ),
                             },
                           ]}
@@ -2835,13 +1997,15 @@ export default function ServiceManagement() {
                               key: "status",
                               label: "Status",
                               align: "center",
-                              width: "150px",
+                              width: "160px",
                               cell: (service) => (
                                 <HStack justify="center" spacing={1.5} align="center">
-                                  <StatusBadge
-                                    colorScheme={service.isActive ? "green" : "red"}
-                                    label={service.isActive ? "Active" : "Inactive"}
-                                    variant="subtle"
+                                  <InlineStatusSwitch
+                                    isActive={service.isActive !== false}
+                                    onToggle={(nextActive) => handleToggleServiceStatus(service, nextActive)}
+                                    itemName={service.serviceName}
+                                    itemType="service"
+                                    size="sm"
                                   />
                                   {service.isPopular && (
                                     <Badge colorScheme="orange" fontSize="3xs" px={1.5} py={0.5} borderRadius="md" title="Popular">
@@ -2864,51 +2028,67 @@ export default function ServiceManagement() {
                               thProps: { pr: 6 },
                               cell: (service) => (
                                 <HStack justify="flex-end" spacing={1.5} align="center">
-                                  <IconButton
-                                    aria-label="View service"
-                                    icon={<FaEye />}
-                                    bg="white"
-                                    color="blue.500"
-                                    border="1px"
-                                    borderColor="blue.300"
-                                    _hover={{ bg: "blue.500", color: "white", borderColor: "blue.500" }}
-                                    _active={{ bg: "blue.600", color: "white", borderColor: "blue.600" }}
-                                    size="xs"
-                                    h="28px"
-                                    w="28px"
-                                    borderRadius="md"
-                                    onClick={() => handleViewService(service)}
-                                  />
-                                  <IconButton
-                                    aria-label="Edit service"
-                                    icon={<FaEdit />}
-                                    bg="white"
-                                    color={customColor}
-                                    border="1px"
-                                    borderColor={`${customColor}50`}
-                                    _hover={{ bg: customColor, color: "white", borderColor: customColor }}
-                                    _active={{ bg: "#004d4d", color: "white", borderColor: "#004d4d" }}
-                                    size="xs"
-                                    h="28px"
-                                    w="28px"
-                                    borderRadius="md"
-                                    onClick={() => handleEditService(service)}
-                                  />
-                                  <IconButton
-                                    aria-label="Delete service"
-                                    icon={<FaTrash />}
-                                    bg="white"
-                                    color="red.500"
-                                    border="1px"
-                                    borderColor="red.300"
-                                    _hover={{ bg: "red.500", color: "white", borderColor: "red.500" }}
-                                    _active={{ bg: "red.600", color: "white", borderColor: "red.600" }}
-                                    size="xs"
-                                    h="28px"
-                                    w="28px"
-                                    borderRadius="md"
-                                    onClick={() => handleDeleteService(service)}
-                                  />
+                                  <Tooltip label="Edit Service" fontSize="2xs">
+                                    <IconButton
+                                      aria-label="Edit service"
+                                      icon={<FaEdit />}
+                                      bg="white"
+                                      color={customColor}
+                                      border="1px"
+                                      borderColor={`${customColor}50`}
+                                      _hover={{ bg: customColor, color: "white", borderColor: customColor }}
+                                      _active={{ bg: "#004d4d", color: "white", borderColor: "#004d4d" }}
+                                      size="xs"
+                                      h="28px"
+                                      w="28px"
+                                      borderRadius="md"
+                                      onClick={() => handleEditService(service)}
+                                    />
+                                  </Tooltip>
+                                  <Tooltip label="Delete Service" fontSize="2xs">
+                                    <IconButton
+                                      aria-label="Delete service"
+                                      icon={<FaTrash />}
+                                      bg="white"
+                                      color="red.500"
+                                      border="1px"
+                                      borderColor="red.300"
+                                      _hover={{ bg: "red.500", color: "white", borderColor: "red.500" }}
+                                      _active={{ bg: "red.600", color: "white", borderColor: "red.600" }}
+                                      size="xs"
+                                      h="28px"
+                                      w="28px"
+                                      borderRadius="md"
+                                      onClick={() => handleDeleteService(service)}
+                                    />
+                                  </Tooltip>
+                                  <Menu isLazy placement="bottom-end">
+                                    <MenuButton
+                                      as={IconButton}
+                                      aria-label="More actions"
+                                      icon={<FaEllipsisV />}
+                                      bg="white"
+                                      border="1px"
+                                      borderColor="gray.200"
+                                      _hover={{ bg: "gray.50" }}
+                                      size="xs"
+                                      h="28px"
+                                      w="28px"
+                                    />
+                                    <MenuList minW="180px" shadow="lg" zIndex={20}>
+                                      <MenuItem
+                                        icon={<FaMapMarkedAlt />}
+                                        fontSize="xs"
+                                        onClick={() => {
+                                          setSelectedService(service);
+                                          setPolygonInput(service.polygon ? JSON.stringify(service.polygon, null, 2) : "");
+                                          setIsPolygonModalOpen(true);
+                                        }}
+                                      >
+                                        Coverage Polygon
+                                      </MenuItem>
+                                    </MenuList>
+                                  </Menu>
                                 </HStack>
                               ),
                             },
@@ -3405,389 +2585,82 @@ export default function ServiceManagement() {
         </Card>
       </Box>
 
-      {/* View Modal for Category and Service Details */}
-      <AppModal isOpen={isViewModalOpen} onClose={closeModal} size="lg" headerColor="gray.700" closeButtonColor="gray.700" bodyMaxH="70vh" title={<>{viewModalType === "category" ? "Category Details" : "Service Details"}</>}>
-            {viewModalType === "category" && selectedCategory && (
-              <SimpleGrid columns={1} spacing={4}>
-                {selectedCategory.image && (
-                  <Box textAlign="center">
-                    <Image
-                      src={selectedCategory.image}
-                      alt={selectedCategory.category}
-                      maxH="200px"
-                      mx="auto"
-                      borderRadius="md"
-                    />
-                  </Box>
-                )}
-                <Box>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Category Name:</Text>
-                  <Text fontSize="md" mt={1}>{selectedCategory.category}</Text>
-                </Box>
-                <Box>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Description:</Text>
-                  <Text fontSize="md" mt={1}>{selectedCategory.description || "No description"}</Text>
-                </Box>
-                <Box>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Status:</Text>
-                  <StatusBadge
-                    colorScheme={selectedCategory.isActive ? "green" : "red"}
-                    label={selectedCategory.isActive ? "Active" : "Inactive"}
-                    variant="subtle"
-                  />
-                </Box>
-                <Box>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Services in this category:</Text>
-                  <Text fontSize="md" mt={1}>
-                    {services.filter(s => s.categoryId?._id === selectedCategory._id || s.categoryId === selectedCategory._id).length} services
-                  </Text>
-                </Box>
-              </SimpleGrid>
+      {/* Coverage Polygon Modal */}
+      <AppModal
+        isOpen={isPolygonModalOpen}
+        onClose={() => {
+          setIsPolygonModalOpen(false);
+          setSelectedService(null);
+        }}
+        size="md"
+        headerColor="gray.700"
+        closeButtonColor="gray.700"
+        title={
+          <Flex align="center" gap={2}>
+            <Icon as={FaMapMarkedAlt} color="teal.500" />
+            <Text fontWeight="bold" fontSize="md">
+              Coverage Polygon {selectedService?.serviceName ? `— ${selectedService.serviceName}` : ""}
+            </Text>
+          </Flex>
+        }
+      >
+        {selectedService && (
+          <Box p={1}>
+            <Flex justify="space-between" align="center" mb={2}>
+              <Text fontWeight="bold" color="gray.600" fontSize="sm">
+                Coverage Boundary
+              </Text>
+              <StatusBadge
+                colorScheme={selectedService.polygon ? "green" : "gray"}
+                label={selectedService.polygon ? "Defined" : "Unrestricted"}
+                variant="subtle"
+              />
+            </Flex>
+            {selectedService.polygon && (
+              <Text fontSize="xs" color="gray.500" mb={2} fontFamily="monospace">
+                {selectedService.polygon.type || "Polygon"} •{" "}
+                {selectedService.polygon.coordinates?.length || 0} ring(s) •{" "}
+                {(selectedService.polygon.coordinates?.[0]?.length || 0)} points
+              </Text>
             )}
-
-            {viewModalType === "service" && selectedService && (
-              <Box>
-                {/* Service Images */}
-                {selectedService.serviceImages && selectedService.serviceImages.length > 0 && (
-                  <Box mb={4}>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm" mb={2}>Service Images:</Text>
-                    <SimpleGrid columns={4} spacing={2}>
-                      {selectedService.serviceImages.map((img, index) => (
-                        <Box
-                          key={index}
-                          borderRadius="md"
-                          overflow="hidden"
-                        >
-                          <Image
-                            src={img.url || img}
-                            alt={`Service image ${index + 1}`}
-                            w="100%"
-                            h="80px"
-                            objectFit="cover"
-                            border="1px solid"
-                            borderColor="gray.200"
-                          />
-                        </Box>
-                      ))}
-                    </SimpleGrid>
-                  </Box>
-                )}
-
-                <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={4}>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Service Name:</Text>
-                    <Text fontSize="md" mt={1}>{selectedService.serviceName}</Text>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Category:</Text>
-                    <Text fontSize="md" mt={1}>
-                      {selectedService.categoryId?.category ||
-                        categories.find(c => c._id === selectedService.categoryId)?.category ||
-                        "N/A"}
-                    </Text>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Service Type:</Text>
-                    <Badge
-                      colorScheme={
-                        selectedService.serviceType === "Installation" ? "blue" :
-                          selectedService.serviceType === "Maintenance" ? "green" :
-                            selectedService.serviceType === "Repair" ? "orange" : "purple"
-                      }
-                      fontSize="sm"
-                      px={3}
-                      py={1}
-                    >
-                      {selectedService.serviceType}
-                    </Badge>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Pricing Type:</Text>
-                    <Badge
-                      colorScheme={selectedService.pricingType === "fixed" ? "green" : "blue"}
-                      fontSize="sm"
-                      px={3}
-                      py={1}
-                    >
-                      {selectedService.pricingType}
-                    </Badge>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Service Cost:</Text>
-                    <Text fontSize="md" mt={1} fontWeight="bold" color="green.600">
-                      ₹{selectedService.serviceCost}
-                    </Text>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Discount:</Text>
-                    <Text fontSize="md" mt={1}>{selectedService.serviceDiscountPercentage || 0}%</Text>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Commission:</Text>
-                    <Text fontSize="md" mt={1}>{selectedService.commissionPercentage || 0}%</Text>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Tech Amount:</Text>
-                    <Text fontSize="md" mt={1} fontWeight="bold" color="blue.600">
-                      ₹{selectedService.technicianAmount || 0}
-                    </Text>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Min. Visit Charge:</Text>
-                    <Text fontSize="md" mt={1}>
-                      ₹{selectedService.minimumVisitCharge || 0}
-                    </Text>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Duration:</Text>
-                    <Text fontSize="md" mt={1}>{selectedService.duration || "Not specified"}</Text>
-                  </Box>
-                </Grid>
-
-                {/* Description */}
-                <Box mt={4}>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Description:</Text>
-                  <Text fontSize="md" mt={1}>{selectedService.description || "No description"}</Text>
-                </Box>
-
-                {/* What's Included */}
-                {selectedService.whatIncluded && selectedService.whatIncluded.length > 0 && (
-                  <Box mt={4}>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">What's Included:</Text>
-                    <Flex wrap="wrap" gap={2} mt={2}>
-                      {selectedService.whatIncluded.map((item, index) => (
-                        <Badge key={index} colorScheme="green" p={2}>
-                          {item}
-                        </Badge>
-                      ))}
-                    </Flex>
-                  </Box>
-                )}
-
-                {/* What's Not Included */}
-                {selectedService.whatNotIncluded && selectedService.whatNotIncluded.length > 0 && (
-                  <Box mt={4}>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">What's Not Included:</Text>
-                    <Flex wrap="wrap" gap={2} mt={2}>
-                      {selectedService.whatNotIncluded.map((item, index) => (
-                        <Badge key={index} colorScheme="red" p={2}>
-                          {item}
-                        </Badge>
-                      ))}
-                    </Flex>
-                  </Box>
-                )}
-
-
-
-                {/* Service Highlights */}
-                {selectedService.serviceHighlights && selectedService.serviceHighlights.length > 0 && (
-                  <Box mt={4}>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Service Highlights:</Text>
-                    <Flex wrap="wrap" gap={2} mt={2}>
-                      {selectedService.serviceHighlights.map((item, index) => (
-                        <Badge key={index} colorScheme="purple" p={2}>
-                          {item}
-                        </Badge>
-                      ))}
-                    </Flex>
-                  </Box>
-                )}
-
-                {/* New Array Fields Display */}
-                <SimpleGrid columns={{ base: 1, md: 2 }} spacing={4} mt={4}>
-
-                  {/* FAQs */}
-                  {selectedService.frequentlyAskedQuestions && selectedService.frequentlyAskedQuestions.length > 0 && (
-                    <Box gridColumn={{ base: "span 1", md: "span 2" }}>
-                      <Text fontWeight="bold" color="gray.600" fontSize="sm">FAQs:</Text>
-                      <Flex wrap="wrap" gap={2} mt={2}>
-                        {selectedService.frequentlyAskedQuestions.map((item, index) => (
-                          <Badge key={index} colorScheme="blue" p={2} whiteSpace="normal" textAlign="left">
-                            {item}
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </Box>
-                  )}
-
-                  {/* Supported Brands */}
-                  {selectedService.supportedBrands && selectedService.supportedBrands.length > 0 && (
-                    <Box>
-                      <Text fontWeight="bold" color="gray.600" fontSize="sm">Supported Brands:</Text>
-                      <Flex wrap="wrap" gap={2} mt={2}>
-                        {selectedService.supportedBrands.map((item, index) => (
-                          <Badge key={index} colorScheme="teal" p={2}>
-                            {item}
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </Box>
-                  )}
-
-                  {/* Service Checklist */}
-                  {selectedService.serviceChecklist && selectedService.serviceChecklist.length > 0 && (
-                    <Box>
-                      <Text fontWeight="bold" color="gray.600" fontSize="sm">Checklist:</Text>
-                      <Flex wrap="wrap" gap={2} mt={2}>
-                        {selectedService.serviceChecklist.map((item, index) => (
-                          <Badge key={index} colorScheme="cyan" p={2}>
-                            {item}
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </Box>
-                  )}
-
-                  {/* Rectify Method */}
-                  {selectedService.rectifyMethod && selectedService.rectifyMethod.length > 0 && (
-                    <Box>
-                      <Text fontWeight="bold" color="gray.600" fontSize="sm">Rectify Method:</Text>
-                      <Flex wrap="wrap" gap={2} mt={2}>
-                        {selectedService.rectifyMethod.map((item, index) => (
-                          <Badge key={index} colorScheme="orange" p={2}>
-                            {item}
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </Box>
-                  )}
-
-                  {/* Fault Reasons */}
-                  {selectedService.faultReasons && selectedService.faultReasons.length > 0 && (
-                    <Box>
-                      <Text fontWeight="bold" color="gray.600" fontSize="sm">Fault Reasons:</Text>
-                      <Flex wrap="wrap" gap={2} mt={2}>
-                        {selectedService.faultReasons.map((item, index) => (
-                          <Badge key={index} colorScheme="red" variant="subtle" p={2}>
-                            {item}
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </Box>
-                  )}
-
-                  {/* Tools */}
-                  {selectedService.toolsEquipments && selectedService.toolsEquipments.length > 0 && (
-                    <Box>
-                      <Text fontWeight="bold" color="gray.600" fontSize="sm">Tools & Equipment:</Text>
-                      <Flex wrap="wrap" gap={2} mt={2}>
-                        {selectedService.toolsEquipments.map((item, index) => (
-                          <Badge key={index} colorScheme="gray" p={2}>
-                            {item}
-                          </Badge>
-                        ))}
-                      </Flex>
-                    </Box>
-                  )}
-                </SimpleGrid>
-
-                {/* Additional Information */}
-                <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={4} mt={4}>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Service Warranty:</Text>
-                    <Text fontSize="md" mt={1}>{selectedService.serviceWarranty || "Not specified"}</Text>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Estimated Duration:</Text>
-                    <Text fontSize="md" mt={1}>{selectedService.durationMinutes ? `${selectedService.durationMinutes} mins` : (selectedService.duration || "60 mins")}</Text>
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Requires Spare Parts:</Text>
-                    <StatusBadge
-                      colorScheme={selectedService.requiresSpareParts ? "red" : "green"}
-                      label={selectedService.requiresSpareParts ? "Yes" : "No"}
-                      variant="subtle"
-                    />
-                  </Box>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Site Visit Required:</Text>
-                    <StatusBadge
-                      colorScheme={selectedService.siteVisitRequired ? "blue" : "gray"}
-                      label={selectedService.siteVisitRequired ? "Yes" : "No"}
-                      variant="subtle"
-                    />
-                  </Box>
-                </Grid>
-
-                {/* Status Badges */}
-                <Flex gap={3} mt={4} wrap="wrap">
-                  <StatusBadge
-                    colorScheme={selectedService.isActive ? "green" : "red"}
-                    label={selectedService.isActive ? "Active" : "Inactive"}
-                    variant="subtle"
-                  />
-                  {selectedService.isPopular && (
-                    <Badge colorScheme="orange" fontSize="sm" px={3} py={1}>
-                      Popular
-                    </Badge>
-                  )}
-                  {selectedService.isRecommended && (
-                    <Badge colorScheme="teal" fontSize="sm" px={3} py={1}>
-                      Recommended
-                    </Badge>
-                  )}
-                </Flex>
-
-                {/* Service Coverage Polygon */}
-                <Box mt={4} p={4} border="1px solid" borderColor={`${customColor}20`} borderRadius="md" bg="gray.50">
-                  <Flex justify="space-between" align="center" mb={2}>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">
-                      Service Coverage Polygon
-                    </Text>
-                    <StatusBadge
-                      colorScheme={selectedService.polygon ? "green" : "gray"}
-                      label={selectedService.polygon ? "Defined" : "Unrestricted"}
-                      variant="subtle"
-                    />
-                  </Flex>
-                  {selectedService.polygon && (
-                    <Text fontSize="xs" color="gray.500" mb={2} fontFamily="monospace">
-                      {selectedService.polygon.type || "Polygon"} •{" "}
-                      {selectedService.polygon.coordinates?.length || 0} ring(s) •{" "}
-                      {(selectedService.polygon.coordinates?.[0]?.length || 0)} points
-                    </Text>
-                  )}
-                  <Textarea
-                    value={polygonInput}
-                    onChange={(e) => setPolygonInput(e.target.value)}
-                    placeholder={'{\n  "type": "Polygon",\n  "coordinates": [\n    [[72.83, 19.07], [72.94, 19.07], [72.94, 19.22], [72.83, 19.22], [72.83, 19.07]]\n  ]\n}'}
-                    size="sm"
-                    rows={4}
-                    fontFamily="monospace"
-                    fontSize="xs"
-                    bg="white"
-                    borderColor="gray.300"
-                  />
-                  <Flex gap={2} mt={2} justify="flex-end">
-                    {selectedService.polygon && (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        borderColor="red.400"
-                        color="red.500"
-                        _hover={{ bg: "red.500", color: "white" }}
-                        _active={{ bg: "red.600", color: "white" }}
-                        onClick={handleRemoveServicePolygon}
-                        isLoading={polygonSubmitting}
-                      >
-                        Remove Polygon
-                      </Button>
-                    )}
-                    <Button
-                      size="xs"
-                      variant="brand"
-                      onClick={handleSetServicePolygon}
-                      isLoading={polygonSubmitting}
-                    >
-                      Set Polygon
-                    </Button>
-                  </Flex>
-                </Box>
-              </Box>
-            )}
-
-</AppModal>
+            <Textarea
+              value={polygonInput}
+              onChange={(e) => setPolygonInput(e.target.value)}
+              placeholder={`{\n  "type": "Polygon",\n  "coordinates": [\n    [[72.83, 19.07], [72.94, 19.07], [72.94, 19.22], [72.83, 19.22], [72.83, 19.07]]\n  ]\n}`}
+              size="sm"
+              rows={4}
+              fontFamily="monospace"
+              fontSize="xs"
+              bg="white"
+              borderColor="gray.300"
+            />
+            <Flex gap={2} mt={3} justify="flex-end">
+              {selectedService.polygon && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  borderColor="red.400"
+                  color="red.500"
+                  _hover={{ bg: "red.500", color: "white" }}
+                  _active={{ bg: "red.600", color: "white" }}
+                  onClick={handleRemoveServicePolygon}
+                  isLoading={polygonSubmitting}
+                >
+                  Remove Polygon
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="brand"
+                onClick={handleSetServicePolygon}
+                isLoading={polygonSubmitting}
+              >
+                Set Polygon
+              </Button>
+            </Flex>
+          </Box>
+        )}
+      </AppModal>
 
       {/* Delete Confirmation Modal */}
       <AppModal isOpen={isDeleteModalOpen} onClose={closeDeleteModal} size="md" headerColor="gray.700" closeButtonColor="gray.700" title={<><Flex align="center" gap={2}>
@@ -3843,6 +2716,12 @@ export default function ServiceManagement() {
             )}
 
 </AppModal>
+
+      <GstSettingsModal
+        isOpen={isGstModalOpen}
+        onClose={() => setIsGstModalOpen(false)}
+        onSuccess={(rate) => setGstPercentage(rate)}
+      />
 
       <ConfirmActionModal
         isOpen={isRemovePolygonConfirmOpen}

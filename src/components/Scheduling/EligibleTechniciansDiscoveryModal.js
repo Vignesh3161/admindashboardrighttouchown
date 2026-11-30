@@ -1,5 +1,5 @@
 // src/components/Scheduling/EligibleTechniciansDiscoveryModal.js
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Modal,
   ModalOverlay,
@@ -26,24 +26,37 @@ import {
   SimpleGrid,
   Alert,
   AlertIcon,
+  Input,
+  InputGroup,
+  InputLeftElement,
+  InputRightElement,
+  IconButton,
   useColorMode,
 } from "@chakra-ui/react";
 import {
   FaCheckCircle,
   FaTimesCircle,
-  FaUserCheck,
   FaRoute,
   FaPhoneAlt,
   FaCalendarAlt,
   FaMapMarkerAlt,
   FaExclamationTriangle,
   FaUserClock,
+  FaSearch,
+  FaTimes,
 } from "react-icons/fa";
 import { useAppToast } from "components/feedback";
-import { getEligibleTechnicians, assignScheduledPoolJob } from "api/scheduling";
+import {
+  getEligibleTechnicians,
+  assignScheduledPoolJob,
+  reassignScheduledPoolJob,
+} from "api/scheduling";
 import {
   formatFriendlyDateTime,
   formatFriendlyAddress,
+  normalizeEligibleTechniciansResponse,
+  isTechnicianWithinRadius,
+  getBookingTechnicianInfo,
 } from "./schedulingFormatters";
 
 const REASON_COLORS = {
@@ -67,26 +80,42 @@ export default function EligibleTechniciansDiscoveryModal({
   const [loading, setLoading] = useState(true);
   const [assigningId, setAssigningId] = useState(null);
   const [discoveryData, setDiscoveryData] = useState({ eligible: [], ineligible: [] });
+  const [searchQuery, setSearchQuery] = useState("");
   const [error, setError] = useState("");
 
   const bookingId = booking?._id || booking?.id || "";
 
   const fetchCandidates = useCallback(async () => {
-    if (!bookingId) return;
+    if (!bookingId) {
+      setDiscoveryData({ eligible: [], ineligible: [] });
+      setError("Booking details are unavailable. Close and reopen this dialog.");
+      setLoading(false);
+      return;
+    }
+
     try {
       setLoading(true);
       setError("");
-      const res = await getEligibleTechnicians(bookingId);
-      if (res && res.success) {
-        setDiscoveryData(res.result || { eligible: [], ineligible: [] });
-      } else {
-        setDiscoveryData({
-          eligible: res?.eligible || [],
-          ineligible: res?.ineligible || [],
-        });
+      const { data, error: requestError } = await getEligibleTechnicians(
+        bookingId
+      );
+
+      if (requestError) {
+        setDiscoveryData({ eligible: [], ineligible: [] });
+        setError(requestError);
+        return;
       }
+
+      const normalized = normalizeEligibleTechniciansResponse(data, "", {
+        radiusOnly: true,
+      });
+      setDiscoveryData({
+        eligible: (normalized.eligible || []).filter(isTechnicianWithinRadius),
+        ineligible: (normalized.ineligible || []).filter(isTechnicianWithinRadius),
+      });
     } catch (err) {
       console.error("fetchCandidates error:", err);
+      setDiscoveryData({ eligible: [], ineligible: [] });
       setError(err?.message || "Failed to discover candidate technicians.");
     } finally {
       setLoading(false);
@@ -95,40 +124,105 @@ export default function EligibleTechniciansDiscoveryModal({
 
   useEffect(() => {
     if (isOpen && bookingId) {
+      setSearchQuery("");
       fetchCandidates();
     } else {
       setDiscoveryData({ eligible: [], ineligible: [] });
+      setSearchQuery("");
       setError("");
       setAssigningId(null);
     }
   }, [isOpen, bookingId, fetchCandidates]);
 
+  // Live search filter across candidate lists
+  const filteredEligible = useMemo(() => {
+    const list = discoveryData.eligible || [];
+    if (!searchQuery.trim()) return list;
+    const q = searchQuery.trim().toLowerCase();
+    return list.filter((tech) => {
+      const name = String(tech.name || "").toLowerCase();
+      const phone = String(tech.mobile || tech.phone || "").toLowerCase();
+      return name.includes(q) || phone.includes(q);
+    });
+  }, [discoveryData.eligible, searchQuery]);
+
+  const filteredIneligible = useMemo(() => {
+    const list = discoveryData.ineligible || [];
+    if (!searchQuery.trim()) return list;
+    const q = searchQuery.trim().toLowerCase();
+    return list.filter((tech) => {
+      const name = String(tech.name || "").toLowerCase();
+      const phone = String(tech.mobile || tech.phone || "").toLowerCase();
+      return name.includes(q) || phone.includes(q);
+    });
+  }, [discoveryData.ineligible, searchQuery]);
+
+  const bookingStatus = String(booking?.status || "").toLowerCase();
+  const isClosed = ["cancelled", "canceled", "completed", "expired"].includes(bookingStatus);
+
+  const techInfo = getBookingTechnicianInfo(booking);
+  const isAlreadyAssigned = Boolean(
+    techInfo?.isCurrent ||
+      (booking?.technicianId && !isClosed && !["pending", "broadcasted", "open"].includes(bookingStatus))
+  );
+
   const handleAssign = async (tech) => {
     const techId = tech.technicianId || tech._id || tech.id;
     if (!bookingId || !techId) return;
 
-    try {
-      setAssigningId(techId);
-      await assignScheduledPoolJob(bookingId, {
-        technicianProfileId: techId,
-      });
-
+    if (isClosed) {
       toast({
-        title: "Technician Assigned Successfully",
-        description: `${tech.name || "Technician"} has been assigned to this scheduled booking.`,
-        status: "success",
-        duration: 3500,
+        title: "Assignment Not Allowed",
+        description: `This booking is ${bookingStatus} and cannot accept new technician assignments.`,
+        status: "warning",
+        duration: 4000,
         isClosable: true,
       });
+      return;
+    }
+
+    try {
+      setAssigningId(techId);
+
+      if (isAlreadyAssigned) {
+        const { error: reassignError } = await reassignScheduledPoolJob(
+          bookingId,
+          {
+            toTechnicianId: techId,
+            reason: "Reassigned by admin via candidate discovery",
+          }
+        );
+        if (reassignError) throw new Error(reassignError);
+
+        toast({
+          title: "Technician Reassigned Successfully",
+          description: `${tech.name || "Technician"} has replaced the previous technician.`,
+          status: "success",
+          duration: 3500,
+          isClosable: true,
+        });
+      } else {
+        const { error: assignError } = await assignScheduledPoolJob(bookingId, {
+          technicianProfileId: techId,
+        });
+        if (assignError) throw new Error(assignError);
+
+        toast({
+          title: "Technician Assigned Successfully",
+          description: `${tech.name || "Technician"} has been assigned to this scheduled booking.`,
+          status: "success",
+          duration: 3500,
+          isClosable: true,
+        });
+      }
 
       if (onAssignSuccess) onAssignSuccess(tech);
       onClose();
     } catch (err) {
       console.error("handleAssign error:", err);
-      toast({
-        title: "Assignment Failed",
+      toast.error(err, {
+        title: isAlreadyAssigned ? "Reassignment Failed" : "Assignment Failed",
         description: err?.message || "Could not assign technician to this booking.",
-        status: "error",
         duration: 4000,
         isClosable: true,
       });
@@ -181,6 +275,23 @@ export default function EligibleTechniciansDiscoveryModal({
                 <Badge colorScheme="teal" borderRadius="md" px={2} py={0.5} fontSize="xs">
                   {slotLabel}
                 </Badge>
+                {isClosed && (
+                  <Badge
+                    colorScheme={bookingStatus === "completed" ? "purple" : "red"}
+                    borderRadius="md"
+                    px={2}
+                    py={0.5}
+                    fontSize="xs"
+                    textTransform="uppercase"
+                  >
+                    {bookingStatus}
+                  </Badge>
+                )}
+                {isAlreadyAssigned && (
+                  <Badge colorScheme="orange" borderRadius="md" px={2} py={0.5} fontSize="xs">
+                    Reassign Mode
+                  </Badge>
+                )}
               </HStack>
               <Text fontSize="lg" fontWeight="800" color={isDark ? "white" : "gray.800"}>
                 {serviceName}
@@ -224,12 +335,71 @@ export default function EligibleTechniciansDiscoveryModal({
             </SimpleGrid>
           </Box>
 
+          {isClosed && (
+            <Alert status="warning" borderRadius="10px" mb={3} fontSize="xs">
+              <AlertIcon />
+              <Box>
+                <Text fontWeight="700" textTransform="capitalize">
+                  Booking is {bookingStatus}
+                </Text>
+                <Text fontSize="2xs">
+                  This booking has been closed ({bookingStatus}) and cannot accept new technician assignments.
+                </Text>
+              </Box>
+            </Alert>
+          )}
+
+          {isAlreadyAssigned && !isClosed && (
+            <Alert status="info" borderRadius="10px" mb={3} fontSize="xs">
+              <AlertIcon />
+              <Box>
+                <Text fontWeight="700">Currently Assigned: {techInfo?.name || "Assigned Technician"}</Text>
+                <Text fontSize="2xs">
+                  Assigning a technician here will execute an emergency reassignment and release the current technician.
+                </Text>
+              </Box>
+            </Alert>
+          )}
+
           {error && (
             <Alert status="error" borderRadius="8px" mb={4} fontSize="xs">
               <AlertIcon />
               {error}
             </Alert>
           )}
+
+          {/* Interactive Search Bar */}
+          {!loading &&
+            ((discoveryData.eligible?.length > 0 ||
+              discoveryData.ineligible?.length > 0) ||
+              searchQuery) && (
+              <Box mb={3}>
+                <InputGroup size="sm">
+                  <InputLeftElement pointerEvents="none">
+                    <Icon as={FaSearch} color="gray.400" boxSize={3.5} />
+                  </InputLeftElement>
+                  <Input
+                    placeholder="Search technician by name or phone number..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    borderRadius="8px"
+                    bg={isDark ? "gray.800" : "white"}
+                    fontSize="xs"
+                  />
+                  {searchQuery && (
+                    <InputRightElement>
+                      <IconButton
+                        size="xs"
+                        icon={<FaTimes size={10} />}
+                        variant="ghost"
+                        onClick={() => setSearchQuery("")}
+                        aria-label="Clear search"
+                      />
+                    </InputRightElement>
+                  )}
+                </InputGroup>
+              </Box>
+            )}
 
           {/* Discovery Tabs */}
           <Tabs colorScheme="teal" variant="soft-rounded" size="sm">
@@ -239,7 +409,11 @@ export default function EligibleTechniciansDiscoveryModal({
                   <Icon as={FaCheckCircle} color="green.500" />
                   <Text>Eligible Technicians</Text>
                   <Badge colorScheme="green" borderRadius="full" px={2} fontSize="2xs">
-                    {loading ? "..." : discoveryData.eligible?.length || 0}
+                    {loading
+                      ? "..."
+                      : searchQuery.trim()
+                      ? `${filteredEligible.length} of ${discoveryData.eligible?.length || 0}`
+                      : discoveryData.eligible?.length || 0}
                   </Badge>
                 </HStack>
               </Tab>
@@ -248,7 +422,11 @@ export default function EligibleTechniciansDiscoveryModal({
                   <Icon as={FaTimesCircle} color="red.500" />
                   <Text>Ineligible / Disqualified</Text>
                   <Badge colorScheme="gray" borderRadius="full" px={2} fontSize="2xs">
-                    {loading ? "..." : discoveryData.ineligible?.length || 0}
+                    {loading
+                      ? "..."
+                      : searchQuery.trim()
+                      ? `${filteredIneligible.length} of ${discoveryData.ineligible?.length || 0}`
+                      : discoveryData.ineligible?.length || 0}
                   </Badge>
                 </HStack>
               </Tab>
@@ -273,15 +451,36 @@ export default function EligibleTechniciansDiscoveryModal({
                   >
                     <Icon as={FaExclamationTriangle} color="orange.400" boxSize={8} mb={2} />
                     <Text fontWeight="700" fontSize="sm" color={isDark ? "white" : "gray.800"}>
-                      No Eligible Technicians Available
+                      No Eligible Technicians Available Within Radius
                     </Text>
                     <Text fontSize="xs" color="gray.500" maxW="400px" mx="auto" mt={1}>
-                      No technicians in this district currently meet all verification, proximity, and slot availability prerequisites.
+                      No technicians in this district currently meet all verification, radius proximity, and slot availability prerequisites.
                     </Text>
+                  </Box>
+                ) : filteredEligible.length === 0 ? (
+                  <Box
+                    py={8}
+                    textAlign="center"
+                    borderRadius="12px"
+                    border="1px dashed"
+                    borderColor={isDark ? "gray.700" : "gray.300"}
+                  >
+                    <Text fontSize="xs" color="gray.500">
+                      No eligible technicians match "{searchQuery}".
+                    </Text>
+                    <Button
+                      size="xs"
+                      mt={2}
+                      variant="link"
+                      colorScheme="teal"
+                      onClick={() => setSearchQuery("")}
+                    >
+                      Clear search
+                    </Button>
                   </Box>
                 ) : (
                   <VStack spacing={2.5} align="stretch">
-                    {discoveryData.eligible.map((tech) => {
+                    {filteredEligible.map((tech) => {
                       const techId = tech.technicianId || tech._id || tech.id;
                       const isAssigning = assigningId === techId;
 
@@ -334,10 +533,15 @@ export default function EligibleTechniciansDiscoveryModal({
                                     <Text>{tech.distanceKm.toFixed(1)} km away</Text>
                                   </HStack>
                                 )}
-                                {typeof tech.committedJobsCount === "number" && (
+                                {typeof (tech.activeJobsCount ??
+                                  tech.committedJobsCount) === "number" && (
                                   <HStack spacing={1}>
                                     <Icon as={FaUserClock} boxSize={2.5} />
-                                    <Text>{tech.committedJobsCount} jobs committed</Text>
+                                    <Text>
+                                      {tech.activeJobsCount ??
+                                        tech.committedJobsCount}{" "}
+                                      jobs committed
+                                    </Text>
                                   </HStack>
                                 )}
                               </HStack>
@@ -346,14 +550,15 @@ export default function EligibleTechniciansDiscoveryModal({
 
                           <Button
                             size="sm"
-                            colorScheme="teal"
+                            colorScheme={isClosed ? "gray" : isAlreadyAssigned ? "orange" : "teal"}
                             borderRadius="8px"
                             fontWeight="700"
                             onClick={() => handleAssign(tech)}
                             isLoading={isAssigning}
+                            isDisabled={isClosed}
                             px={4}
                           >
-                            Assign
+                            {isClosed ? "Closed" : isAlreadyAssigned ? "Reassign" : "Assign"}
                           </Button>
                         </Flex>
                       );
@@ -372,12 +577,27 @@ export default function EligibleTechniciansDiscoveryModal({
                 ) : discoveryData.ineligible?.length === 0 ? (
                   <Box py={8} textAlign="center">
                     <Text fontSize="xs" color="gray.500">
-                      No disqualified technicians recorded for this slot.
+                      No disqualified technicians recorded within radius for this slot.
                     </Text>
+                  </Box>
+                ) : filteredIneligible.length === 0 ? (
+                  <Box py={8} textAlign="center">
+                    <Text fontSize="xs" color="gray.500">
+                      No disqualified technicians match "{searchQuery}".
+                    </Text>
+                    <Button
+                      size="xs"
+                      mt={2}
+                      variant="link"
+                      colorScheme="teal"
+                      onClick={() => setSearchQuery("")}
+                    >
+                      Clear search
+                    </Button>
                   </Box>
                 ) : (
                   <VStack spacing={2.5} align="stretch">
-                    {discoveryData.ineligible.map((tech, idx) => {
+                    {filteredIneligible.map((tech, idx) => {
                       const techId = tech.technicianId || tech._id || tech.id || idx;
                       const reasons = Array.isArray(tech.reasons) ? tech.reasons : [];
 

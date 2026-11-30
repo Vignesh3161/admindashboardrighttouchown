@@ -72,10 +72,10 @@ export const globalStyles = {
       "table tr, table tbody tr, .chakra-table tr, .chakra-table tbody tr": {
         transition: "background 0.15s ease",
       },
-      // Bespoke Universal Vertical & Horizontal Capsule Scrollbar System
+      // Bespoke Universal Vertical & Horizontal Capsule Scrollbar System (Teal Theme)
       "*": {
         scrollbarWidth: "thin",
-        scrollbarColor: props.colorMode === "dark" ? "#FE2934 #1E293B" : "#FE2934 #F1F5F9",
+        scrollbarColor: props.colorMode === "dark" ? "#14B8A6 #1E293B" : "#0D9488 #F1F5F9",
       },
       "*::-webkit-scrollbar": {
         width: "7px",
@@ -92,41 +92,41 @@ export const globalStyles = {
         margin: "0 4px",
       },
       "*::-webkit-scrollbar-thumb": {
-        background: "linear-gradient(180deg, #FE2934 0%, #FF5252 60%, rgba(254, 41, 52, 0.25) 100%)",
+        background: "linear-gradient(180deg, #0D9488 0%, #14B8A6 60%, rgba(13, 148, 136, 0.25) 100%)",
         borderRadius: "9999px",
         border: "2px solid transparent",
         backgroundClip: "content-box",
         transition: "all 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
       },
       "*::-webkit-scrollbar-thumb:vertical": {
-        background: "linear-gradient(180deg, #FE2934 0%, #FF5252 60%, rgba(254, 41, 52, 0.25) 100%)",
+        background: "linear-gradient(180deg, #0D9488 0%, #14B8A6 60%, rgba(13, 148, 136, 0.25) 100%)",
         borderRadius: "9999px",
         border: "2px solid transparent",
         backgroundClip: "content-box",
       },
       "*::-webkit-scrollbar-thumb:horizontal": {
-        background: "linear-gradient(90deg, #FE2934 0%, #FF5252 60%, rgba(254, 41, 52, 0.25) 100%)",
+        background: "linear-gradient(90deg, #0D9488 0%, #14B8A6 60%, rgba(13, 148, 136, 0.25) 100%)",
         borderRadius: "9999px",
         border: "2px solid transparent",
         backgroundClip: "content-box",
       },
       "*::-webkit-scrollbar-thumb:hover": {
-        background: props.colorMode === "dark" ? "#FE2934" : "#E02424",
+        background: props.colorMode === "dark" ? "#14B8A6" : "#0F766E",
         border: "2px solid transparent",
         backgroundClip: "content-box",
-        boxShadow: "0 0 8px rgba(254, 41, 52, 0.45)",
+        boxShadow: "0 0 8px rgba(13, 148, 136, 0.45)",
       },
       "*::-webkit-scrollbar-thumb:vertical:hover": {
-        background: "linear-gradient(180deg, #E02424 0%, #FE2934 70%, rgba(224, 36, 36, 0.45) 100%)",
+        background: "linear-gradient(180deg, #0F766E 0%, #0D9488 70%, rgba(15, 118, 110, 0.45) 100%)",
         border: "2px solid transparent",
         backgroundClip: "content-box",
-        boxShadow: "0 0 8px rgba(254, 41, 52, 0.45)",
+        boxShadow: "0 0 8px rgba(13, 148, 136, 0.45)",
       },
       "*::-webkit-scrollbar-thumb:horizontal:hover": {
-        background: "linear-gradient(90deg, #E02424 0%, #FE2934 70%, rgba(224, 36, 36, 0.45) 100%)",
+        background: "linear-gradient(90deg, #0F766E 0%, #0D9488 70%, rgba(15, 118, 110, 0.45) 100%)",
         border: "2px solid transparent",
         backgroundClip: "content-box",
-        boxShadow: "0 0 8px rgba(254, 41, 52, 0.45)",
+        boxShadow: "0 0 8px rgba(13, 148, 136, 0.45)",
       },
       "*::-webkit-scrollbar-corner": {
         background: "transparent",

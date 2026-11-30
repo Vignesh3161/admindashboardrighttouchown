@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import AppModal from "components/common/AppModal";
 import { useAppToast } from "components/feedback";
@@ -55,6 +55,7 @@ export default function RevertPaidModal({
   const [bankReturnUtr, setBankReturnUtr] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState("");
 
   const isOwner = currentUser?.role?.toLowerCase() === "owner";
@@ -79,6 +80,7 @@ export default function RevertPaidModal({
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg("");
 
     if (!isOwner) {
@@ -97,6 +99,7 @@ export default function RevertPaidModal({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const payload = {
@@ -127,6 +130,7 @@ export default function RevertPaidModal({
     } catch (err) {
       setErrorMsg(err.message || "Failed to revert paid withdrawal.");
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

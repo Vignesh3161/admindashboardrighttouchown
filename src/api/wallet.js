@@ -27,8 +27,8 @@ export const technicianWalletTransaction = (body) =>
   handle(apiClient.post("/technician/wallet/transaction", body));
 
 // Admin Manual Payout to Technician
-export const sendMoneyToTechnician = (technicianId, body) =>
-  handle(apiClient.post(`/admin/wallet/technician/${technicianId}/send-money`, body));
+export const sendMoneyToTechnician = (technicianId, body, config) =>
+  handle(apiClient.post(`/admin/wallet/technician/${technicianId}/send-money`, body, config));
 
 // Approve Admin Manual Payout
 export const approveManualPayout = (id, body) =>

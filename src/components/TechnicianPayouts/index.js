@@ -13,6 +13,8 @@ export { default as RejectWithdrawalModal } from "./RejectWithdrawalModal";
 export { default as RevertPaidModal } from "./RevertPaidModal";
 export { default as ResolveManualReviewModal } from "./ResolveManualReviewModal";
 export { default as SendMoneyModal } from "./SendMoneyModal";
+export { default as TechnicianWalletAdjustmentModal } from "./TechnicianWalletAdjustmentModal";
+export { default as PenaltyPolicyTab } from "./PenaltyPolicyTab";
 export { default as FreezePayoutModal } from "./FreezePayoutModal";
 export { default as WithdrawalDetailsDrawer } from "./WithdrawalDetailsDrawer";
 export { default as TechnicianPayoutsTable } from "./TechnicianPayoutsTable";

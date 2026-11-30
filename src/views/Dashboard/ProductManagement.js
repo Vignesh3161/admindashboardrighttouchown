@@ -1,11 +1,18 @@
 // ProductManagement.js
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import AppModal from "components/common/AppModal";
+import {
+  KpiCard,
+  PageHeader,
+  SegmentedTabs,
+  InlineStatusSwitch,
+} from "components/common";
 import { useNavigate } from "react-router-dom";
 import { useAppDispatch, useAppSelector } from "store/hooks";
 import {
   fetchCategories,
   fetchProducts,
+  invalidateReference,
   selectCategoriesByType,
   selectProducts,
 } from "store/slices/referenceSlice";
@@ -129,6 +136,10 @@ import {
   PopoverBody,
   PopoverArrow,
   Portal,
+  Menu,
+  MenuButton,
+  MenuList,
+  MenuItem,
 } from "@chakra-ui/react";
 
 import Card from "components/Card/Card.js";
@@ -187,6 +198,7 @@ import {
   FaQuestionCircle,
   FaClipboardCheck,
   FaBan,
+  FaEllipsisV,
   FaFileDownload,
 } from "react-icons/fa";
 import { MdCategory, MdWarning } from "react-icons/md";
@@ -208,7 +220,7 @@ import {
 import { unwrapList } from "./ProductManagement/productFlowUtils";
 
 // Mobile Card Component for Categories
-const CategoryMobileCard = ({ cat, idx, indexOfFirstItem, onView, onEdit, onDelete, onAddProduct }) => {
+const CategoryMobileCard = ({ cat, idx, indexOfFirstItem, onEdit, onDelete, onAddProduct }) => {
   const customColor = "#008080";
 
   return (
@@ -233,13 +245,12 @@ const CategoryMobileCard = ({ cat, idx, indexOfFirstItem, onView, onEdit, onDele
           </Text>
         </HStack>
         <Badge
-          bg="#dffff9ff"
-          color="#008080"
+          colorScheme={cat.isActive !== false ? "teal" : "red"}
           borderRadius="full"
           px={2}
           fontSize="3xs"
         >
-          Active
+          {cat.isActive !== false ? "Active" : "Inactive"}
         </Badge>
       </Flex>
 
@@ -264,7 +275,6 @@ const CategoryMobileCard = ({ cat, idx, indexOfFirstItem, onView, onEdit, onDele
 
         <MobileCardActions
           actions={[
-            { label: "View", icon: <FaEye />, colorScheme: "blue", onClick: () => onView(cat) },
             { label: "Edit", icon: <FaEdit />, colorScheme: "teal", onClick: () => onEdit(cat) },
             { label: "Delete", icon: <FaTrash />, colorScheme: "red", onClick: () => onDelete(cat) },
           ]}
@@ -275,7 +285,7 @@ const CategoryMobileCard = ({ cat, idx, indexOfFirstItem, onView, onEdit, onDele
 };
 
 // Mobile Card Component for Products
-const ProductMobileCard = ({ prod, idx, indexOfFirstItem, onView, onEdit, onDelete, categories }) => {
+const ProductMobileCard = ({ prod, idx, indexOfFirstItem, onEdit, onDelete, categories }) => {
   const customColor = "#008080";
 
   // Get category name
@@ -308,14 +318,17 @@ const ProductMobileCard = ({ prod, idx, indexOfFirstItem, onView, onEdit, onDele
         </HStack>
         <Badge
           colorScheme={
-            prod.status === "Available" ? "green" :
-              prod.status === "Out of Stock" ? "orange" : "red"
+            prod.isActive === false
+              ? "red"
+              : prod.status === "Out of Stock"
+              ? "orange"
+              : "green"
           }
           borderRadius="full"
           px={2}
           fontSize="3xs"
         >
-          {prod.status || "Available"}
+          {prod.isActive === false ? "Inactive" : prod.status || "Active"}
         </Badge>
       </Flex>
 
@@ -330,7 +343,6 @@ const ProductMobileCard = ({ prod, idx, indexOfFirstItem, onView, onEdit, onDele
 
       <MobileCardActions
         actions={[
-          { label: "View", icon: <FaEye />, colorScheme: "blue", onClick: () => onView(prod) },
           { label: "Edit", icon: <FaEdit />, colorScheme: "teal", onClick: () => onEdit(prod) },
           { label: "Delete", icon: <FaTrash />, colorScheme: "red", onClick: () => onDelete(prod) },
         ]}
@@ -598,14 +610,13 @@ export default function ProductManagement() {
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isViewModalOpen, setIsViewModalOpen] = useState(false);
-  const [viewModalType, setViewModalType] = useState("");
 
   // Loading states
   const [isLoadingCategories, setIsLoadingCategories] = useState(false);
   const [isLoadingProducts, setIsLoadingProducts] = useState(false);
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [loadError, setLoadError] = useState(null);
+  const [formError, setFormError] = useState(null);
 
   // Delete modal states
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
@@ -819,7 +830,7 @@ export default function ProductManagement() {
       toast({ title: "Stock Updated", description: `Updated inventory for ${selectedStockProduct.name}`, status: "success" });
       setStockModalOpen(false);
       fetchInventoryData();
-      fetchProducts();
+      dispatch(fetchProducts({ force: true }));
     } catch (err) {
       toast.error(err, { title: "Stock Update Failed" });
     } finally {
@@ -1042,30 +1053,6 @@ export default function ProductManagement() {
       setIsLoadingQuotations(false);
     }
   }, []);
-
-  const handleRefreshAllData = async () => {
-    setIsRefreshingData(true);
-    try {
-      await Promise.all([
-        fetchCategories(),
-        fetchProducts(),
-        fetchQuotationsData(),
-        fetchProductBookings(),
-      ]);
-      toast({
-        title: "Dashboard Data Refreshed",
-        description: "Latest products, quote requests, quotations, and bookings loaded.",
-        status: "success",
-        duration: 2500,
-        isClosable: true,
-      });
-    } catch (e) {
-      console.error("Refresh error:", e);
-      toast.error(e, { title: "Refresh Failed" });
-    } finally {
-      setIsRefreshingData(false);
-    }
-  };
 
   const filteredQuoteRequests = React.useMemo(() => {
     const search = (searchTerm || "").trim().toLowerCase();
@@ -2093,29 +2080,15 @@ export default function ProductManagement() {
     }
   };
 
-  // View handlers
-  const handleViewCategory = (category) => {
-    setSelectedCategory(category);
-    setViewModalType("category");
-    setIsViewModalOpen(true);
-  };
-
-  const handleViewProduct = (product) => {
-    setSelectedProduct(product);
-    setViewModalType("product");
-    setIsViewModalOpen(true);
-  };
-
-  const closeModal = () => {
-    setIsViewModalOpen(false);
-    setSelectedCategory(null);
-    setSelectedProduct(null);
-    setViewModalType("");
-  };
-
   // Fetch current user
   useEffect(() => {
-    const storedUser = JSON.parse(localStorage.getItem("user"));
+    let storedUser = null;
+    try {
+      const raw = localStorage.getItem("user");
+      storedUser = raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      storedUser = null;
+    }
     if (!storedUser || (storedUser.role?.toLowerCase() !== "owner")) {
       toast({
         title: "Access Denied",
@@ -2130,23 +2103,32 @@ export default function ProductManagement() {
     setCurrentUser(storedUser);
   }, [navigate, toast]);
 
+  const invalidateSharedKeys = useCallback(() => {
+    dispatch(invalidateReference({ keys: ["categories:product", "products"] }));
+  }, [dispatch]);
+
   // Fetch data (CRUD page: force fresh reads, identical to legacy behavior)
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (isRefresh = false) => {
     try {
       setLoadError(null);
-      setIsLoadingData(true);
+      if (!isRefresh) {
+        setIsLoadingData(true);
+      }
       setIsLoadingCategories(true);
       setIsLoadingProducts(true);
 
       await Promise.all([
-        dispatch(fetchCategories({ force: true })).unwrap(),
+        dispatch(fetchCategories({ categoryType: "product", force: true })).unwrap(),
         dispatch(fetchProducts({ force: true })).unwrap()
       ]);
-
+      invalidateSharedKeys();
     } catch (err) {
       console.error("Fetch error:", err);
       setLoadError(err);
-      toast.error(err, { title: "Fetch Error", description: "Failed to load dashboard data.", duration: 3000, isClosable: true });
+      if (!isRefresh) {
+        toast.error(err, { title: "Fetch Error", description: "Failed to load dashboard data.", duration: 3000, isClosable: true });
+      }
+      throw err;
     } finally {
       if (isMountedRef.current) {
         setIsLoadingData(false);
@@ -2154,11 +2136,11 @@ export default function ProductManagement() {
         setIsLoadingProducts(false);
       }
     }
-  }, [dispatch, toast]);
+  }, [dispatch, invalidateSharedKeys, toast]);
 
   useEffect(() => {
     if (currentUser) {
-      fetchData();
+      fetchData().catch(() => {});
     }
   }, [currentUser, fetchData]);
 
@@ -2201,6 +2183,60 @@ export default function ProductManagement() {
       window.removeEventListener(ADMIN_PRODUCT_FLOW_EVENT, handleProductFlowEvent);
     };
   }, [fetchQuotationsData, fetchProductBookings]);
+
+  // Master refresh function: forces fresh fetch across all product domains
+  const handleRefreshAllData = useCallback(async () => {
+    setIsRefreshingData(true);
+    setLoadError(null);
+    try {
+      invalidateSharedKeys();
+      const refreshPromises = [
+        dispatch(fetchCategories({ categoryType: "product", force: true })).unwrap(),
+        dispatch(fetchProducts({ force: true })).unwrap(),
+        fetchQuotationsData(),
+        fetchProductBookings(),
+        fetchInventoryData(),
+      ];
+      if (currentView === "payments") refreshPromises.push(fetchPaymentsData());
+      if (currentView === "reconciliation") refreshPromises.push(fetchReconciliationData());
+      if (currentView === "reports") refreshPromises.push(fetchReportsData());
+      if (currentView === "audit-logs") refreshPromises.push(fetchAuditLogsData());
+
+      await Promise.all(refreshPromises);
+      toast({
+        title: "Product Data Refreshed",
+        description: "Latest product catalog, categories, quotations, and bookings loaded.",
+        status: "success",
+        duration: 2500,
+        isClosable: true,
+      });
+    } catch (e) {
+      console.error("Refresh error:", e);
+      setLoadError(e);
+      toast.error(e, {
+        title: "Refresh Failed",
+        description: e?.message || "Failed to reload product data from backend.",
+        duration: 3500,
+        isClosable: true,
+      });
+    } finally {
+      if (isMountedRef.current) {
+        setIsRefreshingData(false);
+      }
+    }
+  }, [
+    dispatch,
+    invalidateSharedKeys,
+    fetchQuotationsData,
+    fetchProductBookings,
+    fetchInventoryData,
+    currentView,
+    fetchPaymentsData,
+    fetchReconciliationData,
+    fetchReportsData,
+    fetchAuditLogsData,
+    toast,
+  ]);
 
   const handleUpdateProductBooking = async (booking) => {
     const bId = booking._id || booking.id;
@@ -2266,7 +2302,13 @@ export default function ProductManagement() {
   if (!currentUser) return null;
 
   const handleBack = () => {
-    setCurrentView("categories");
+    setFormError(null);
+    const savedTab = sessionStorage.getItem("admin_product_management_active_tab");
+    setCurrentView(
+      savedTab && ["categories", "products", "quote-requests", "quotations", "bookings"].includes(savedTab)
+        ? savedTab
+        : "categories"
+    );
     setSelectedCategory(null);
     setSelectedProduct(null);
     setNewCategory(initialCategory);
@@ -2291,10 +2333,14 @@ export default function ProductManagement() {
 
   // Category Submit
   const handleSubmitCategory = async () => {
+    setFormError(null);
     const categoryName = newCategory.name || "";
     const categoryDesc = newCategory.description || "";
 
     if (!categoryName.trim()) {
+      const valErr = new Error("Category name is required.");
+      valErr.fieldErrors = { name: "Category name is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Category name is required.",
@@ -2305,6 +2351,9 @@ export default function ProductManagement() {
     }
 
     if (!categoryDesc.trim()) {
+      const valErr = new Error("Category description is required.");
+      valErr.fieldErrors = { description: "Category description is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Category description is required.",
@@ -2315,6 +2364,9 @@ export default function ProductManagement() {
     }
 
     if (!categoryFile) {
+      const valErr = new Error("Category image is required.");
+      valErr.fieldErrors = { image: "Category image is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Category image is required.",
@@ -2330,7 +2382,7 @@ export default function ProductManagement() {
       const categoryData = {
         category: newCategory.name,
         description: newCategory.description,
-        categoryType: newCategory.categoryType,
+        categoryType: "product",
       };
 
       const resData = await createCategories(categoryData);
@@ -2362,6 +2414,7 @@ export default function ProductManagement() {
       handleBack();
 
     } catch (err) {
+      setFormError(err);
       toast.error(err, { title: "Error Creating Category", description: "Failed to create category", duration: 3000, isClosable: true });
     } finally {
       setIsSubmitting(false);
@@ -2370,10 +2423,14 @@ export default function ProductManagement() {
 
   // Update Category
   const handleUpdateCategory = async () => {
+    setFormError(null);
     const categoryName = newCategory.name || "";
     const categoryDesc = newCategory.description || "";
 
     if (!categoryName.trim()) {
+      const valErr = new Error("Category name is required.");
+      valErr.fieldErrors = { name: "Category name is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Category name is required.",
@@ -2383,6 +2440,9 @@ export default function ProductManagement() {
       });
     }
     if (!categoryDesc.trim()) {
+      const valErr = new Error("Category description is required.");
+      valErr.fieldErrors = { description: "Category description is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Category description is required.",
@@ -2397,7 +2457,7 @@ export default function ProductManagement() {
       const updateData = {
         category: categoryName.trim(),
         description: categoryDesc.trim(),
-        categoryType: newCategory.categoryType
+        categoryType: "product",
       };
 
       await updateCategories(selectedCategory._id, updateData);
@@ -2429,6 +2489,7 @@ export default function ProductManagement() {
       await fetchData();
       handleBack();
     } catch (error) {
+      setFormError(error);
       toast.error(error, { title: "Error Updating Category", description: "Failed to update category", duration: 3000, isClosable: true });
     } finally {
       setIsSubmitting(false);
@@ -2544,7 +2605,11 @@ export default function ProductManagement() {
 
   // Product Submit
   const handleSubmitProduct = async () => {
+    setFormError(null);
     if (!newProduct.name || !newProduct.name.trim()) {
+      const valErr = new Error("Product name is required.");
+      valErr.fieldErrors = { name: "Product name is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Product name is required.",
@@ -2580,6 +2645,9 @@ export default function ProductManagement() {
     }
 
     if (!finalCategoryId) {
+      const valErr = new Error("Category is required.");
+      valErr.fieldErrors = { categoryId: "Category is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Category is required. Please ensure this product is linked to a category.",
@@ -2590,6 +2658,9 @@ export default function ProductManagement() {
     }
 
     if (newProduct.estimatedPriceFrom === "" || newProduct.estimatedPriceTo === "") {
+      const valErr = new Error("Price range (From/To) is required.");
+      valErr.fieldErrors = { estimatedPriceFrom: "Price range is required" };
+      setFormError(valErr);
       return toast({
         title: "Validation Error",
         description: "Price range (From/To) is required.",
@@ -2702,31 +2773,12 @@ export default function ProductManagement() {
       handleBack();
     } catch (err) {
       console.error("Product submission error:", err);
-
-      let errorTitle = selectedProduct ? "Error Updating Product" : "Error Creating Product";
-      let errorDescription = err.message;
-
-      if (err.message?.includes("500")) {
-        errorDescription = "Server error. Please check backend connection.";
-      } else if (err.message?.includes("401") || err.message?.includes("403")) {
-        errorDescription = "Authentication error. Please log in again.";
-      } else if (err.message?.includes("Network")) {
-        errorDescription = "Network error. Check your internet connection.";
-      } else if (err.message?.includes("category")) {
-        errorDescription = "Category error. Please select a valid category.";
-      } else if (err.status === 500) {
-        errorDescription = "Server error (500). Please check backend logs.";
-      } else if (err.response?.data?.message) {
-        errorDescription = err.response.data.message;
-      }
-
-      toast({
+      setFormError(err);
+      const errorTitle = selectedProduct ? "Error Updating Product" : "Error Creating Product";
+      toast.error(err, {
         title: errorTitle,
-        description: errorDescription,
-        status: "error",
         duration: 5000,
         isClosable: true,
-        position: "top",
       });
     } finally {
       setIsSubmitting(false);
@@ -2816,6 +2868,49 @@ export default function ProductManagement() {
     setCurrentView("editCategory");
   };
 
+  const handleToggleProductStatus = async (product, nextActive) => {
+    try {
+      await updateProducts(product._id, { isActive: nextActive });
+      await dispatch(fetchProducts({ force: true })).unwrap();
+      invalidateSharedKeys();
+      toast({
+        title: `Product ${nextActive ? "Activated" : "Deactivated"}`,
+        description: `"${product.name || product.productName || "Product"}" is now ${nextActive ? "active" : "inactive"}.`,
+        status: "success",
+        duration: 2500,
+        isClosable: true,
+      });
+    } catch (err) {
+      console.error("Failed to toggle product status:", err);
+      toast.error(err?.message || "Failed to update product status");
+      dispatch(fetchProducts({ force: true }));
+    }
+  };
+
+  const handleToggleCategoryStatus = async (category, nextActive) => {
+    try {
+      await updateCategories(category._id, {
+        category: category.category || category.name,
+        description: category.description || "",
+        categoryType: "product",
+        isActive: nextActive,
+      });
+      await dispatch(fetchCategories({ categoryType: "product", force: true })).unwrap();
+      invalidateSharedKeys();
+      toast({
+        title: `Category ${nextActive ? "Activated" : "Deactivated"}`,
+        description: `"${category.category || category.name || "Category"}" is now ${nextActive ? "active" : "inactive"}.`,
+        status: "success",
+        duration: 2500,
+        isClosable: true,
+      });
+    } catch (err) {
+      console.error("Failed to toggle category status:", err);
+      toast.error(err?.message || "Failed to update category status");
+      dispatch(fetchCategories({ categoryType: "product", force: true }));
+    }
+  };
+
   // Render Form Views
   // Render Form Views (Decomposed Seam)
   if (currentView === "addCategory" || currentView === "editCategory" || currentView === "addProduct") {
@@ -2839,10 +2934,15 @@ export default function ProductManagement() {
         selectedCategory={selectedCategory}
         setSelectedCategory={setSelectedCategory}
         statusOptions={statusOptions}
+        imageFiles={imageFiles}
+        setImageFiles={setImageFiles}
+        setDeletedImageIds={setDeletedImageIds}
         handleImageUpload={handleImageUpload}
         handleRemoveImage={handleRemoveImage}
         handleResetProduct={handleResetProduct}
         handleSubmitProduct={handleSubmitProduct}
+        formError={formError}
+        onClearError={() => setFormError(null)}
       />
     );
   }
@@ -2862,162 +2962,144 @@ export default function ProductManagement() {
             compact
             error={loadError}
             title="Could not load product data"
-            onRetry={fetchData}
+            onRetry={handleRefreshAllData}
           />
         </Box>
       )}
-      {/* Fixed Statistics Cards */}
-      <Box flexShrink={0} p={{ base: 1, md: 4 }} pb={0}>
-          <Grid
-            templateColumns={{ base: "1fr 1fr", sm: "repeat(2, 1fr)", md: "repeat(3, 1fr)", xl: "repeat(5, 1fr)" }}
-            gap={{ base: 2.5, md: 3 }}
-            mb={{ base: 3, md: 4 }}
-          >
-            {/* 1. All Categories Card */}
-            <Card
-              minH={{ base: "65px", md: "75px" }}
-              borderRadius="20px"
-              cursor="pointer"
-              onClick={() => setCurrentView("categories")}
-              p={0}
-              {...getSkeuomorphicCardStyle(false, currentView === "categories", customColor)}
-            >
-              <CardBody p={{ base: 2.5, md: 3.5 }}>
-                <Flex align="center" justify="space-between" w="100%" gap={2}>
-                  <Stat me="auto" minW="0" flex="1">
-                    <StatLabel fontSize={{ base: "xs", lg: "sm" }} color="gray.600" fontWeight="bold">
-                      Categories
-                    </StatLabel>
-                    <StatNumber fontSize={{ base: "sm", md: "md" }} color={textColor} fontWeight="extrabold">
-                      {isLoadingCategories ? <Spinner size="xs" /> : totalCategories}
-                    </StatNumber>
-                  </Stat>
-                  <IconBox h="38px" w="38px" flexShrink={0} {...getSkeuomorphicIconBoxStyle(customColor)}>
-                    <Icon as={MdCategory} boxSize="18px" color="white" sx={skeuomorphicIconFilter} />
-                  </IconBox>
-                </Flex>
-              </CardBody>
-            </Card>
+      {/* Header, KPI Cards & Navigation */}
+      <Box flexShrink={0} p={{ base: 2, md: 4 }} pb={2}>
+        <PageHeader
+          title="Product Management"
+          subtitle="Manage product categories, catalog items, quotations, and fulfillment orders"
+          mb={4}
+          actions={
+            <HStack spacing={2} flexWrap="wrap">
+              <RefreshButton
+                onClick={handleRefreshAllData}
+                isLoading={isRefreshingData}
+                aria-label="Refresh product management data"
+                tooltip="Reload product catalog and latest backend updates"
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                colorScheme="teal"
+                borderRadius="8px"
+                onClick={() => navigate("/owner/admin-payments")}
+              >
+                Payments & refunds
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                colorScheme="purple"
+                borderRadius="8px"
+                onClick={() => navigate("/owner/product-insights")}
+              >
+                Product insights
+              </Button>
+              <Button
+                size="sm"
+                colorScheme="teal"
+                borderRadius="8px"
+                leftIcon={<FaPlusCircle />}
+                fontWeight="600"
+                onClick={() => {
+                  if (currentView === "categories") {
+                    setCurrentView("addCategory");
+                  } else if (currentView === "quotations") {
+                    setSelectedQuoteReq(null);
+                    setQuotationForm({
+                      unitPricePaise: 0,
+                      quantity: 1,
+                      installationAmountPaise: 0,
+                      additionalChargesPaise: 0,
+                      discountPaise: 0,
+                      gstPercent: 5,
+                      validFrom: "",
+                      validUntil: "",
+                      termsAndConditions: "Standard terms apply.",
+                    });
+                    setIsQuotationModalOpen(true);
+                  } else {
+                    setSelectedCategory(null);
+                    setSelectedProduct(null);
+                    setNewProduct(initialProduct);
+                    setVariants([]);
+                    setCurrentView("addProduct");
+                  }
+                }}
+              >
+                {currentView === "categories"
+                  ? "Add Product Category"
+                  : currentView === "quotations"
+                  ? "Create Quotation"
+                  : "Add Product"}
+              </Button>
+            </HStack>
+          }
+        />
 
-            {/* 2. All Products Card */}
-            <Card
-              minH={{ base: "65px", md: "75px" }}
-              borderRadius="20px"
-              cursor="pointer"
-              onClick={() => setCurrentView("products")}
-              p={0}
-              {...getSkeuomorphicCardStyle(false, currentView === "products", customColor)}
-            >
-              <CardBody p={{ base: 2.5, md: 3.5 }}>
-                <Flex align="center" justify="space-between" w="100%" gap={2}>
-                  <Stat me="auto" minW="0" flex="1">
-                    <StatLabel fontSize={{ base: "xs", lg: "sm" }} color="gray.600" fontWeight="bold">
-                      Products
-                    </StatLabel>
-                    <StatNumber fontSize={{ base: "sm", md: "md" }} color={textColor} fontWeight="extrabold">
-                      {isLoadingProducts ? <Spinner size="xs" /> : totalProducts}
-                    </StatNumber>
-                  </Stat>
-                  <IconBox h="38px" w="38px" flexShrink={0} {...getSkeuomorphicIconBoxStyle(customColor)}>
-                    <Icon as={FaBox} boxSize="18px" color="white" sx={skeuomorphicIconFilter} />
-                  </IconBox>
-                </Flex>
-              </CardBody>
-            </Card>
+        {/* 4 Pure KPI Metric Cards */}
+        <SimpleGrid columns={{ base: 1, sm: 2, md: 4 }} spacing={3} mb={4}>
+          <KpiCard
+            title="Product Categories"
+            value={isLoadingCategories ? "..." : totalCategories}
+            footnote="Active product categories"
+            icon={MdCategory}
+            iconBg="teal.50"
+            iconColor="teal.600"
+          />
+          <KpiCard
+            title="Total Products"
+            value={isLoadingProducts ? "..." : totalProducts}
+            footnote="Catalog inventory items"
+            icon={FaBox}
+            iconBg="blue.50"
+            iconColor="blue.600"
+          />
+          <KpiCard
+            title="Quote Requests"
+            value={isLoadingQuotations ? "..." : quoteRequests.length}
+            footnote={
+              activeQuoteRequestsCount > 0
+                ? `${activeQuoteRequestsCount} awaiting quotation`
+                : "Customer quote requests"
+            }
+            icon={FaFileInvoiceDollar}
+            iconBg="orange.50"
+            iconColor="orange.600"
+          />
+          <KpiCard
+            title="Product Bookings"
+            value={bookingsLoading ? "..." : productBookings.length}
+            footnote="Orders & delivery status"
+            icon={FaClipboardCheck}
+            iconBg="purple.50"
+            iconColor="purple.600"
+          />
+        </SimpleGrid>
 
-            {/* 3. Quote Requests Card */}
-            <Card
-              minH={{ base: "65px", md: "75px" }}
-              borderRadius="20px"
-              cursor="pointer"
-              onClick={() => setCurrentView("quote-requests")}
-              p={0}
-              {...getSkeuomorphicCardStyle(false, currentView === "quote-requests", customColor)}
-            >
-              {activeQuoteRequestsCount > 0 && (
-                <Badge colorScheme="red" variant="solid" borderRadius="full" px={2} py={0.5} fontSize="3xs" position="absolute" top="-8px" right="-6px" zIndex={3}>
-                  {activeQuoteRequestsCount} NEW
-                </Badge>
-              )}
-              <CardBody p={{ base: 2.5, md: 3.5 }}>
-                <Flex align="center" justify="space-between" w="100%" gap={2}>
-                  <Stat me="auto" minW="0" flex="1">
-                    <StatLabel fontSize={{ base: "xs", lg: "sm" }} color="gray.600" fontWeight="bold">
-                      Quote Requests
-                    </StatLabel>
-                    <StatNumber fontSize={{ base: "sm", md: "md" }} color={textColor} fontWeight="extrabold">
-                      {isLoadingQuotations ? <Spinner size="xs" /> : quoteRequests.length}
-                    </StatNumber>
-                  </Stat>
-                  <IconBox h="38px" w="38px" flexShrink={0} {...getSkeuomorphicIconBoxStyle(customColor)}>
-                    <Icon as={FaFileInvoiceDollar} boxSize="18px" color="white" sx={skeuomorphicIconFilter} />
-                  </IconBox>
-                </Flex>
-              </CardBody>
-            </Card>
-
-            {/* 4. Quotations Card */}
-            <Card
-              minH={{ base: "65px", md: "75px" }}
-              borderRadius="20px"
-              cursor="pointer"
-              onClick={() => setCurrentView("quotations")}
-              p={0}
-              {...getSkeuomorphicCardStyle(false, currentView === "quotations", customColor)}
-            >
-              <CardBody p={{ base: 2.5, md: 3.5 }}>
-                <Flex align="center" justify="space-between" w="100%" gap={2}>
-                  <Stat me="auto" minW="0" flex="1">
-                    <StatLabel fontSize={{ base: "xs", lg: "sm" }} color="gray.600" fontWeight="bold">
-                      Quotations
-                    </StatLabel>
-                    <StatNumber fontSize={{ base: "sm", md: "md" }} color={textColor} fontWeight="extrabold">
-                      {isLoadingQuotations ? <Spinner size="xs" /> : quotationsList.length}
-                    </StatNumber>
-                  </Stat>
-                  <IconBox h="38px" w="38px" flexShrink={0} {...getSkeuomorphicIconBoxStyle("purple.500")}>
-                    <Icon as={FaFileContract} boxSize="18px" color="white" sx={skeuomorphicIconFilter} />
-                  </IconBox>
-                </Flex>
-              </CardBody>
-            </Card>
-
-            {/* 5. Bookings Card */}
-            <Card
-              minH={{ base: "65px", md: "75px" }}
-              borderRadius="20px"
-              cursor="pointer"
-              onClick={() => setCurrentView("bookings")}
-              p={0}
-              {...getSkeuomorphicCardStyle(false, currentView === "bookings", customColor)}
-            >
-              <CardBody p={{ base: 2.5, md: 3.5 }}>
-                <Flex align="center" justify="space-between" w="100%" gap={2}>
-                  <Stat me="auto" minW="0" flex="1">
-                    <StatLabel fontSize={{ base: "xs", lg: "sm" }} color="gray.600" fontWeight="bold">
-                      Bookings
-                    </StatLabel>
-                    <StatNumber fontSize={{ base: "sm", md: "md" }} color={textColor} fontWeight="extrabold">
-                      {bookingsLoading ? <Spinner size="xs" /> : productBookings.length}
-                    </StatNumber>
-                  </Stat>
-                  <IconBox h="38px" w="38px" flexShrink={0} {...getSkeuomorphicIconBoxStyle("blue.500")}>
-                    <Icon as={FaClipboardCheck} boxSize="18px" color="white" sx={skeuomorphicIconFilter} />
-                  </IconBox>
-                </Flex>
-              </CardBody>
-            </Card>
-
-          </Grid>
-          <HStack justify="flex-end" spacing={2} px={{ base: 1, md: 4 }} pb={2}>
-            <Button size="xs" variant="outline" colorScheme="teal" onClick={() => navigate("/owner/admin-payments")}>
-              Payments & refunds
-            </Button>
-            <Button size="xs" variant="outline" colorScheme="purple" onClick={() => navigate("/owner/product-insights")}>
-              Product insights
-            </Button>
-          </HStack>
+        {/* Accessible Segmented Tab Switcher */}
+        <Box mb={2}>
+          <SegmentedTabs
+            activeTab={currentView}
+            onChange={(tabId) => setCurrentView(tabId)}
+            storageKey="admin_product_management_active_tab"
+            tabs={[
+              { id: "categories", label: "Product Categories", count: totalCategories },
+              { id: "products", label: "Products", count: totalProducts },
+              {
+                id: "quote-requests",
+                label: "Quote Requests",
+                count: activeQuoteRequestsCount > 0 ? `${activeQuoteRequestsCount} NEW` : quoteRequests.length,
+              },
+              { id: "quotations", label: "Quotations", count: quotationsList.length },
+              { id: "bookings", label: "Bookings", count: productBookings.length },
+            ]}
+          />
         </Box>
+      </Box>
 
         <Box display="flex" flexDirection="column" p={4} pt={0} flex="1" overflow="hidden">
           <Card
@@ -3058,71 +3140,65 @@ export default function ProductManagement() {
             </Box>
           ) : (
           <>
-          {/* Fixed Table Header */}
+          {/* Clean Table Toolbar (No horizontal overflow at 1280px) */}
           <CardHeader
             p="10px 16px"
-            pb="8px"
             bg="white"
             flexShrink={0}
             borderBottom="1px solid"
-            borderColor={`${customColor}20`}
+            borderColor="gray.100"
           >
             <Flex
-              flexDirection={{ base: "column", sm: "row" }}
+              direction={{ base: "column", sm: "row" }}
               justify="space-between"
               align={{ base: "stretch", sm: "center" }}
               gap={3}
             >
-                <Heading size="sm" flexShrink={0} color="gray.700">
-                  {currentView === "categories"
-                    ? "🏷️ Categories"
-                    : currentView === "quotations"
-                    ? "📄 Product Quotations & Requests"
-                    : currentView === "bookings"
-                    ? "🛒 Product Bookings Management"
-                    : "🛒 Products"}
+              <HStack spacing={2} align="center">
+                <Heading size="xs" color="gray.700" fontWeight="700">
+                  {currentView === "categories" ? "Product Categories" : "Product Inventory"}
                 </Heading>
+                <Badge colorScheme="gray" variant="subtle" fontSize="2xs" borderRadius="full">
+                  {currentView === "categories"
+                    ? `${filteredCategories.length} product categories`
+                    : `${filteredProducts.length} products`}
+                </Badge>
+              </HStack>
 
               <Flex
                 align="center"
+                gap={2}
                 flex={{ base: "none", sm: "1" }}
-                maxW={{ base: "100%", sm: "400px" }}
-                minW={{ base: "0", sm: "220px" }}
-                w="100%"
+                maxW={{ base: "100%", sm: "520px" }}
+                justify="flex-end"
               >
                 <Input
                   placeholder={
                     currentView === "categories"
-                      ? "Search categories..."
-                      : currentView === "quotations"
-                      ? "Search by phone, customer name, ID..."
-                      : currentView === "bookings"
-                      ? "Search bookings by customer, phone, product, ID..."
-                      : "Search products..."
+                      ? "Search product categories..."
+                      : "Search by product name, SKU..."
                   }
                   value={searchTerm}
                   onChange={handleSearchChange}
                   size="sm"
-                  mr={2}
-                  borderColor={`${customColor}50`}
-                  _hover={{ borderColor: customColor }}
-                  _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
+                  borderRadius="8px"
                   bg="white"
-                  fontSize="sm"
+                  borderColor="gray.200"
+                  _focus={{ borderColor: "teal.500", boxShadow: "0 0 0 1px #0F766E" }}
+                  fontSize="xs"
+                  maxW={{ base: "100%", sm: "240px" }}
                 />
+
                 {currentView === "products" && (
                   <Select
                     placeholder="All Categories"
                     value={productCategoryFilter}
                     onChange={(e) => setProductCategoryFilter(e.target.value)}
                     size="sm"
-                    mr={2}
-                    maxW="150px"
-                    borderColor={`${customColor}50`}
-                    _hover={{ borderColor: customColor }}
-                    _focus={{ borderColor: customColor, boxShadow: `0 0 0 1px ${customColor}` }}
-                    bg="white"
-                    fontSize="sm"
+                    borderRadius="8px"
+                    maxW="160px"
+                    borderColor="gray.200"
+                    fontSize="xs"
                   >
                     {categories.map((cat) => (
                       <option key={cat._id} value={cat._id}>
@@ -3131,78 +3207,31 @@ export default function ProductManagement() {
                     ))}
                   </Select>
                 )}
-                <Icon as={FaSearch} color="gray.400" boxSize={3} />
-                {searchTerm && (
+
+                {(searchTerm || productCategoryFilter) && (
                   <Button
                     size="sm"
-                    ml={2}
-                    onClick={handleClearSearch}
-                    bg="white"
-                    color={customColor}
-                    border="1px"
-                    borderColor={customColor}
-                    _hover={{ bg: customColor, color: "white" }}
-                    _active={{ bg: "#004d4d", color: "white" }}
+                    variant="ghost"
+                    colorScheme="gray"
+                    onClick={() => {
+                      handleClearSearch();
+                      setProductCategoryFilter("");
+                    }}
                     fontSize="xs"
                     px={2}
+                    h="32px"
                   >
                     Clear
                   </Button>
                 )}
+
+                <RefreshButton
+                  iconOnly
+                  isLoading={isRefreshingData}
+                  onClick={handleRefreshAllData}
+                  aria-label="Refresh product management data"
+                />
               </Flex>
-
-              <RefreshButton
-                iconOnly
-                isLoading={isRefreshingData}
-                onClick={handleRefreshAllData}
-                aria-label="Refresh product management data"
-                color={customColor}
-                borderColor={`${customColor}50`}
-                _hover={{ bg: `${customColor}10`, borderColor: customColor }}
-                _active={{ bg: `${customColor}20`, borderColor: customColor }}
-              />
-
-              <Button
-                bg={customColor}
-                color="white"
-                onClick={() => {
-                  if (currentView === "categories") {
-                    setCurrentView("addCategory");
-                  } else if (currentView === "quotations") {
-                    setSelectedQuoteReq(null);
-                    setQuotationForm({
-                      unitPricePaise: 0,
-                      quantity: 1,
-                      installationAmountPaise: 0,
-                      additionalChargesPaise: 0,
-                      discountPaise: 0,
-                      gstPercent: 5,
-                      validFrom: "",
-                      validUntil: "",
-                      termsAndConditions: "Standard terms apply."
-                    });
-                    setIsQuotationModalOpen(true);
-                  } else {
-                    setSelectedCategory(null);
-                    setSelectedProduct(null);
-                    setNewProduct(initialProduct);
-                    setVariants([]);
-                    setCurrentView("addProduct");
-                  }
-                }}
-                fontSize="xs"
-                fontWeight="bold"
-                borderRadius="lg"
-                flexShrink={0}
-                leftIcon={<FaPlusCircle />}
-                size="sm"
-                px={4}
-                shadow="sm"
-                _hover={{ bg: customHoverColor, shadow: "md" }}
-                _active={{ bg: "#004d4d", shadow: "none" }}
-              >
-                {currentView === "categories" ? "Add Category" : currentView === "quotations" ? "Create Quotation" : "Add Product"}
-              </Button>
             </Flex>
           </CardHeader>
 
@@ -3294,21 +3323,6 @@ export default function ProductManagement() {
                             borderBottom="2px solid"
                             borderBottomColor={`${customColor}50`}
                           >
-                            Add Product
-                          </Th>
-                          <Th
-                            color="gray.100"
-                            borderColor={`${customColor}30`}
-                            position="sticky"
-                            top={0}
-                            bg={customColor}
-                            zIndex={10}
-                            fontWeight="bold"
-                            fontSize="xs"
-                            py={2}
-                            borderBottom="2px solid"
-                            borderBottomColor={`${customColor}50`}
-                          >
                             Actions
                           </Th>
                         </Tr>
@@ -3348,77 +3362,68 @@ export default function ProductManagement() {
                                 </Text>
                               </Td>
                               <Td borderColor={`${customColor}20`} fontSize="xs" py={1.5}>
-                                <Badge
-                                  bg="#dffff9ff"
-                                  color="#008080"
-                                  px={2}
-                                  py={0.5}
-                                  borderRadius="full"
-                                  fontSize="2xs"
-                                >
-                                  Active
-                                </Badge>
+                                <InlineStatusSwitch
+                                  isActive={cat.isActive !== false}
+                                  onToggle={(nextActive) => handleToggleCategoryStatus(cat, nextActive)}
+                                  itemName={cat.category || cat.name}
+                                  itemType="category"
+                                  needsConfirmationOnDeactivate={true}
+                                  impactStatement="Disabling this category will hide all its products from customer catalog search."
+                                  size="sm"
+                                />
                               </Td>
                               <Td borderColor={`${customColor}20`} fontSize="xs" py={1.5}>
-                                <Button
-                                  leftIcon={<FaPlus />}
-                                  bg="white"
-                                  color="#008080"
-                                  border="1px"
-                                  borderColor="#008080"
-                                  _hover={{ bg: "#008080", color: "white" }}
-                                  _active={{ bg: "#004d4d", color: "white" }}
-                                  size="xs"
-                                  onClick={() => handleAddProductToCategory(cat)}
-                                >
-                                  Add Product
-                                </Button>
-                              </Td>
-                              <Td borderColor={`${customColor}20`} fontSize="xs" py={1.5}>
-                                <Flex gap={2}>
-                                  <IconButton
-                                    aria-label="View"
-                                    icon={<FaEye />}
-                                    bg="white"
-                                    color="blue.500"
-                                    border="1px"
-                                    borderColor="blue.500"
-                                    _hover={{ bg: "blue.500", color: "white" }}
-                                    _active={{ bg: "blue.600", color: "white" }}
-                                    size="xs"
-                                    onClick={() => handleViewCategory(cat)}
-                                  />
-                                  <IconButton
-                                    aria-label="Edit"
-                                    icon={<FaEdit />}
-                                    bg="white"
-                                    color={customColor}
-                                    border="1px"
-                                    borderColor={customColor}
-                                    _hover={{ bg: customColor, color: "white" }}
-                                    _active={{ bg: "#004d4d", color: "white" }}
-                                    size="xs"
-                                    onClick={() => handleEditCategory(cat)}
-                                  />
-                                  <IconButton
-                                    aria-label="Delete"
-                                    icon={<FaTrash />}
-                                    bg="white"
-                                    color="red.500"
-                                    border="1px"
-                                    borderColor="red.500"
-                                    _hover={{ bg: "red.500", color: "white" }}
-                                    _active={{ bg: "red.600", color: "white" }}
-                                    size="xs"
-                                    onClick={() => handleDeleteCategory(cat)}
-                                  />
-                                </Flex>
+                                <HStack spacing={1.5} align="center">
+                                  <Tooltip label="Edit Category" fontSize="2xs">
+                                    <IconButton
+                                      aria-label="Edit"
+                                      icon={<FaEdit />}
+                                      bg="white"
+                                      color={customColor}
+                                      border="1px"
+                                      borderColor={customColor}
+                                      _hover={{ bg: customColor, color: "white" }}
+                                      _active={{ bg: "#004d4d", color: "white" }}
+                                      size="xs"
+                                      onClick={() => handleEditCategory(cat)}
+                                    />
+                                  </Tooltip>
+                                  <Menu isLazy placement="bottom-end">
+                                    <MenuButton
+                                      as={IconButton}
+                                      aria-label="More actions"
+                                      icon={<FaEllipsisV />}
+                                      bg="white"
+                                      border="1px"
+                                      borderColor="gray.200"
+                                      _hover={{ bg: "gray.50" }}
+                                      size="xs"
+                                    />
+                                    <MenuList minW="180px" shadow="lg" zIndex={20}>
+                                      <MenuItem
+                                        icon={<FaPlus />}
+                                        fontSize="xs"
+                                        onClick={() => handleAddProductToCategory(cat)}
+                                      >
+                                        Add product to category
+                                      </MenuItem>
+                                      <MenuItem
+                                        icon={<FaTrash />}
+                                        fontSize="xs"
+                                        color="red.500"
+                                        onClick={() => handleDeleteCategory(cat)}
+                                      >
+                                        Delete category
+                                      </MenuItem>
+                                    </MenuList>
+                                  </Menu>
+                                </HStack>
                               </Td>
                             </Tr>
                           ))
                         ) : (
                           <Tr>
-                            <Td colSpan={6} textAlign="center" py={6}>
+                            <Td colSpan={5} textAlign="center" py={6}>
                               <Text fontSize="xs">
                                 {categories.length === 0
                                   ? "No categories found."
@@ -4402,57 +4407,44 @@ export default function ProductManagement() {
                                   {priceRange}
                                 </Td>
                                 <Td borderColor={`${customColor}20`} fontSize="xs" py={1.5}>
-                                  <Badge
-                                    colorScheme={
-                                      prod.status === "Available" ? "green" :
-                                        prod.status === "Out of Stock" ? "orange" : "red"
-                                    }
-                                    px={2}
-                                    py={0.5}
-                                    borderRadius="full"
-                                    fontSize="2xs"
-                                  >
-                                    {prod.status || "Available"}
-                                  </Badge>
+                                  <InlineStatusSwitch
+                                    isActive={prod.isActive !== false}
+                                    onToggle={(nextActive) => handleToggleProductStatus(prod, nextActive)}
+                                    itemName={prod.name}
+                                    itemType="product"
+                                    size="sm"
+                                  />
                                 </Td>
                                 <Td borderColor={`${customColor}20`} fontSize="xs" py={1.5}>
                                   <Flex gap={2}>
-                                    <IconButton
-                                      aria-label="View"
-                                      icon={<FaEye />}
-                                      bg="white"
-                                      color="blue.500"
-                                      border="1px"
-                                      borderColor="blue.500"
-                                      _hover={{ bg: "blue.500", color: "white" }}
-                                      _active={{ bg: "blue.600", color: "white" }}
-                                      size="xs"
-                                      onClick={() => handleViewProduct(prod)}
-                                    />
-                                    <IconButton
-                                      aria-label="Edit"
-                                      icon={<FaEdit />}
-                                      bg="white"
-                                      color={customColor}
-                                      border="1px"
-                                      borderColor={customColor}
-                                      _hover={{ bg: customColor, color: "white" }}
-                                      _active={{ bg: "#004d4d", color: "white" }}
-                                      size="xs"
-                                      onClick={() => handleEditProduct(prod)}
-                                    />
-                                    <IconButton
-                                      aria-label="Delete"
-                                      icon={<FaTrash />}
-                                      bg="white"
-                                      color="red.500"
-                                      border="1px"
-                                      borderColor="red.500"
-                                      _hover={{ bg: "red.500", color: "white" }}
-                                      _active={{ bg: "red.600", color: "white" }}
-                                      size="xs"
-                                      onClick={() => handleDeleteProduct(prod)}
-                                    />
+                                    <Tooltip label="Edit Product" fontSize="2xs">
+                                      <IconButton
+                                        aria-label="Edit"
+                                        icon={<FaEdit />}
+                                        bg="white"
+                                        color={customColor}
+                                        border="1px"
+                                        borderColor={customColor}
+                                        _hover={{ bg: customColor, color: "white" }}
+                                        _active={{ bg: "#004d4d", color: "white" }}
+                                        size="xs"
+                                        onClick={() => handleEditProduct(prod)}
+                                      />
+                                    </Tooltip>
+                                    <Tooltip label="Delete Product" fontSize="2xs">
+                                      <IconButton
+                                        aria-label="Delete"
+                                        icon={<FaTrash />}
+                                        bg="white"
+                                        color="red.500"
+                                        border="1px"
+                                        borderColor="red.500"
+                                        _hover={{ bg: "red.500", color: "white" }}
+                                        _active={{ bg: "red.600", color: "white" }}
+                                        size="xs"
+                                        onClick={() => handleDeleteProduct(prod)}
+                                      />
+                                    </Tooltip>
                                   </Flex>
                                 </Td>
                               </Tr>
@@ -5172,7 +5164,6 @@ export default function ProductManagement() {
                           cat={cat}
                           idx={idx}
                           indexOfFirstItem={indexOfFirstItem}
-                          onView={handleViewCategory}
                           onEdit={handleEditCategory}
                           onDelete={handleDeleteCategory}
                           onAddProduct={handleAddProductToCategory}
@@ -5589,7 +5580,6 @@ export default function ProductManagement() {
                           prod={prod}
                           idx={idx}
                           indexOfFirstItem={indexOfFirstItem}
-                          onView={handleViewProduct}
                           onEdit={handleEditProduct}
                           onDelete={handleDeleteProduct}
                           categories={categories}
@@ -5874,223 +5864,6 @@ export default function ProductManagement() {
           )}
         </Card>
       </Box>
-
-      {/* View Modal */}
-      <AppModal isOpen={isViewModalOpen} onClose={closeModal} size="lg" headerColor="gray.700" closeButtonColor="gray.700" bodyMaxH="70vh" title={<>{viewModalType === "category" ? "Category Details" : "Product Details"}</>}>
-            {viewModalType === "category" && selectedCategory && (
-              <VStack spacing={4} align="stretch">
-                {(selectedCategory.image || selectedCategory.url) && (
-                  <Box borderRadius="lg" overflow="hidden" border="1px" borderColor="gray.200">
-                    <Image
-                      src={selectedCategory.image || selectedCategory.url}
-                      alt={selectedCategory.name || selectedCategory.category}
-                      w="100%"
-                      h="200px"
-                      objectFit="contain"
-                      bg="gray.50"
-                    />
-                  </Box>
-                )}
-                <Box>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Name</Text>
-                  <Text fontSize="md" mt={1}>{selectedCategory.category || selectedCategory.name}</Text>
-                </Box>
-                <Box>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Description</Text>
-                  <Text fontSize="md" mt={1}>{selectedCategory.description || "No description"}</Text>
-                </Box>
-                <Box>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Products in this category</Text>
-                  <Text fontSize="md" mt={1}>
-                    {products.filter(p => p.category?._id === selectedCategory._id || p.category === selectedCategory._id).length} products
-                  </Text>
-                </Box>
-              </VStack>
-            )}
-
-            {viewModalType === "product" && selectedProduct && (
-              <VStack spacing={4} align="stretch">
-                {/* Image */}
-                <Box borderRadius="lg" overflow="hidden" border="1px" borderColor="gray.200">
-                  <Image
-                    src={
-                      selectedProduct.images?.[0]?.url ||
-                      selectedProduct.images?.[0] ||
-                      selectedProduct.productImages?.[0]?.url ||
-                      selectedProduct.productImages?.[0] ||
-                      "/placeholder.png"
-                    }
-                    alt={selectedProduct.name}
-                    w="100%"
-                    h="200px"
-                    objectFit="contain"
-                    bg="gray.50"
-                  />
-                </Box>
-
-                <Box>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Product Name</Text>
-                  <Text fontSize="lg" fontWeight="medium" mt={1}>{selectedProduct.productName || selectedProduct.name}</Text>
-                </Box>
-
-                <SimpleGrid columns={2} spacing={4}>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Status</Text>
-                    <Badge
-                      colorScheme={
-                        selectedProduct.status === "Available" ? "green" :
-                          selectedProduct.status === "Out of Stock" ? "orange" : "red"
-                      }
-                      mt={1}
-                      px={2}
-                      py={1}
-                    >
-                      {selectedProduct.status || "Available"}
-                    </Badge>
-                  </Box>
-
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Product Type</Text>
-                    <Text fontSize="sm" mt={1}>{selectedProduct.productType || "Hardware"}</Text>
-                  </Box>
-                </SimpleGrid>
-
-                <Box>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Description</Text>
-                  <Text fontSize="sm" mt={1}>{selectedProduct.description || "No description"}</Text>
-                </Box>
-
-                <SimpleGrid columns={2} spacing={4}>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Price Range</Text>
-                    <Text fontSize="md" fontWeight="bold" color="green.600">
-                      ₹{selectedProduct.estimatedPriceFrom || 0} - ₹{selectedProduct.estimatedPriceTo || 0}
-                    </Text>
-                  </Box>
-
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Pricing Model</Text>
-                    <Text fontSize="sm" textTransform="capitalize">{selectedProduct.pricingModel || "Fixed"}</Text>
-                  </Box>
-                </SimpleGrid>
-
-                <SimpleGrid columns={2} spacing={4}>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Usage Type</Text>
-                    <Text fontSize="sm">{selectedProduct.usageType || "Residential"}</Text>
-                  </Box>
-
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Installation</Text>
-                    <Text fontSize="sm">{selectedProduct.installationDuration || "N/A"}</Text>
-                  </Box>
-                </SimpleGrid>
-
-                <SimpleGrid columns={2} spacing={4}>
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">Warranty</Text>
-                    <Text fontSize="sm">{selectedProduct.warrantyPeriod || "N/A"}</Text>
-                  </Box>
-
-                  <Box>
-                    <Text fontWeight="bold" color="gray.600" fontSize="sm">AMC</Text>
-                    <Text fontSize="sm">
-                      {selectedProduct.amcAvailable ? `Yes (₹${selectedProduct.amcPricePerYear}/yr)` : "No"}
-                    </Text>
-                  </Box>
-                </SimpleGrid>
-
-                <Box>
-                  <Text fontWeight="bold" color="gray.600" fontSize="sm">Site Inspection Required</Text>
-                  <Text fontSize="sm">{selectedProduct.siteInspectionRequired ? "Yes" : "No"}</Text>
-                </Box>
-
-                <SimpleGrid columns={2} spacing={4}>
-                  <Box>
-                    <Text fontWeight="bold" color="green.600" fontSize="sm">What's Included</Text>
-                    <Box pl={2} mt={1}>
-                      {selectedProduct.whatIncluded && selectedProduct.whatIncluded.length > 0 ? (
-                        selectedProduct.whatIncluded.map((item, i) => (
-                          <Flex key={i} align="center" gap={1} mb={0.5}>
-                            <Icon as={FaCheckCircle} color="green.500" boxSize={3} />
-                            <Text fontSize="sm">{item}</Text>
-                          </Flex>
-                        ))
-                      ) : (
-                        <Text fontSize="sm" color="gray.500">Not specified</Text>
-                      )}
-                    </Box>
-                  </Box>
-
-                  <Box>
-                    <Text fontWeight="bold" color="red.600" fontSize="sm">What's Not Included</Text>
-                    <Box pl={2} mt={1}>
-                      {selectedProduct.whatNotIncluded && selectedProduct.whatNotIncluded.length > 0 ? (
-                        selectedProduct.whatNotIncluded.map((item, i) => (
-                          <Flex key={i} align="center" gap={1} mb={0.5}>
-                            <Icon as={FaTimes} color="red.500" boxSize={3} />
-                            <Text fontSize="sm">{item}</Text>
-                          </Flex>
-                        ))
-                      ) : (
-                        <Text fontSize="sm" color="gray.500">Not specified</Text>
-                      )}
-                    </Box>
-                  </Box>
-                </SimpleGrid>
-
-                {/* Frequently Asked Questions */}
-                {selectedProduct.faqs && selectedProduct.faqs.length > 0 && (
-                  <Box borderTop="1px solid" borderColor="gray.200" pt={3} mt={2}>
-                    <HStack spacing={2} mb={2}>
-                      <Icon as={FaQuestionCircle} color="teal.500" boxSize={4} />
-                      <Text fontWeight="bold" color="gray.700" fontSize="sm">Frequently Asked Questions</Text>
-                    </HStack>
-                    <VStack spacing={2} align="stretch" pl={2}>
-                      {selectedProduct.faqs.map((faq, index) => (
-                        <Box key={index} p={2} bg="gray.50" borderRadius="md" borderLeft="3px solid" borderColor="teal.500">
-                          <Text fontSize="xs" fontWeight="bold" color="gray.800">Q: {faq.question}</Text>
-                          <Text fontSize="xs" color="gray.600" mt={1}>A: {faq.answer}</Text>
-                        </Box>
-                      ))}
-                    </VStack>
-                  </Box>
-                )}
-
-                {/* Additional Images */}
-                {(() => {
-                  const allImages = [...(selectedProduct.images || []), ...(selectedProduct.productImages || [])];
-                  if (allImages.length <= 1) return null;
-
-                  return (
-                    <Box>
-                      <Text fontWeight="bold" color="gray.600" fontSize="sm" mb={2}>Additional Images</Text>
-                      <SimpleGrid columns={4} spacing={2}>
-                        {allImages.slice(1).map((img, index) => (
-                          <Box
-                            key={img.public_id || index}
-                            borderRadius="md"
-                            overflow="hidden"
-                          >
-                            <Image
-                              src={img.url || img}
-                              alt={`Image ${index + 2}`}
-                              w="100%"
-                              h="60px"
-                              objectFit="cover"
-                              border="1px solid"
-                              borderColor="gray.200"
-                            />
-                          </Box>
-                        ))}
-                      </SimpleGrid>
-                    </Box>
-                  );
-                })()}
-              </VStack>
-            )}
-
-</AppModal>
 
       {/* Delete Confirmation Modal */}
       <AppModal isOpen={isDeleteModalOpen} onClose={closeDeleteModal} size="md" headerColor="gray.700" closeButtonColor="gray.700" title={<><Flex align="center" gap={2}>

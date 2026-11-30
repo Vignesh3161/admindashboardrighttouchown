@@ -68,3 +68,18 @@ export const approvePenaltyReversal = (id, body) =>
 export const rejectPenaltyReversal = (id, body) =>
   handle(apiClient.post(`/admin/complaints/${id}/penalty/reversal/reject`, body));
 
+export const getPenaltyPolicy = () =>
+  handle(apiClient.get("/admin/penalties/policy"));
+
+export const updatePenaltyPolicy = (body) =>
+  handle(apiClient.put("/admin/penalties/policy", body));
+
+export const listPenaltyPolicies = (params) =>
+  handle(apiClient.get("/admin/penalties/policies", { params }));
+
+export const upsertPenaltyPolicyRule = (body) =>
+  handle(apiClient.post("/admin/penalties/policies", body));
+
+export const updatePenaltyPolicyRule = (policyId, body) =>
+  handle(apiClient.put(`/admin/penalties/policies/${policyId}`, body));
+

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import AppModal from "components/common/AppModal";
 import { useAppToast } from "components/feedback";
@@ -55,6 +55,7 @@ export default function FreezePayoutModal({
 
   const [reason, setReason] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState("");
 
   const techId =
@@ -90,6 +91,7 @@ export default function FreezePayoutModal({
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg("");
 
     const newFreezeState = !isCurrentlyFrozen;
@@ -99,6 +101,7 @@ export default function FreezePayoutModal({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const payload = {
@@ -129,6 +132,7 @@ export default function FreezePayoutModal({
     } catch (err) {
       setErrorMsg(err.message || "Failed to update payout freeze status.");
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

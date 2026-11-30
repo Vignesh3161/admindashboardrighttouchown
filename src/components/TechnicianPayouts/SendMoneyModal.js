@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import AppModal from "components/common/AppModal";
 import { useAppToast } from "components/feedback";
@@ -45,6 +45,20 @@ import TechnicianSearchCombobox from "./TechnicianSearchCombobox";
 const DUAL_APPROVAL_RUPEES = 10000;
 const QUICK_AMOUNTS = [500, 1000, 2000, 5000, 10000];
 
+const createIdempotencyKey = () => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `admin-direct-${crypto.randomUUID()}`;
+  }
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const randomPart = Array.from(bytes, (byte) =>
+      byte.toString(16).padStart(2, "0")
+    ).join("");
+    return `admin-direct-${randomPart}`;
+  }
+  return `admin-direct-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+};
+
 export default function SendMoneyModal({
   isOpen,
   onClose,
@@ -62,6 +76,20 @@ export default function SendMoneyModal({
   const [errorMsg, setErrorMsg] = useState("");
   const [walletLoading, setWalletLoading] = useState(false);
   const [walletOverview, setWalletOverview] = useState(null);
+  const submittingRef = useRef(false);
+  const idempotencyKeyRef = useRef({ basis: "", key: "" });
+
+  const ensureIdempotencyKey = () => {
+    const basis = `${isOpen ? "open" : "closed"}|${selectedTechId}|${amountRupees}`;
+    if (!idempotencyKeyRef.current.key || idempotencyKeyRef.current.basis !== basis) {
+      idempotencyKeyRef.current = { basis, key: createIdempotencyKey() };
+    }
+    return idempotencyKeyRef.current.key;
+  };
+
+  const regenerateIdempotencyKey = () => {
+    idempotencyKeyRef.current = { basis: "", key: "" };
+  };
 
   const numAmount = Number.parseFloat(amountRupees || 0);
   const amountPaise = Math.round((Number.isFinite(numAmount) ? numAmount : 0) * 100);
@@ -205,6 +233,7 @@ export default function SendMoneyModal({
 
   const handleSubmit = async (event) => {
     event?.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg("");
 
     if (!selectedTechId) {
@@ -249,17 +278,21 @@ export default function SendMoneyModal({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
+      const idempotencyKey = ensureIdempotencyKey();
       const payload = {
         technicianId: selectedTechId,
         amount: numAmount,
         amountPaise,
         reason: "Admin direct payout (no technician request)",
-        clientIdempotencyKey: `admin-direct-${selectedTechId}-${Date.now()}`,
+        clientIdempotencyKey: idempotencyKey,
       };
 
-      const { data, error } = await sendMoneyToTechnician(selectedTechId, payload);
+      const { data, error } = await sendMoneyToTechnician(selectedTechId, payload, {
+        headers: { "Idempotency-Key": idempotencyKey },
+      });
 
       if (error) {
         setErrorMsg(error);
@@ -276,11 +309,13 @@ export default function SendMoneyModal({
         isClosable: true,
       });
 
+      regenerateIdempotencyKey();
       onSuccess?.(data);
       onClose();
     } catch (err) {
       setErrorMsg(err.message || "Failed to create the payout.");
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

@@ -204,7 +204,7 @@ export default function TransactionDetailDrawer({ isOpen, onClose, data, source 
                       ) : null}
                     </HStack>
                     <Text fontSize="2xs" color="gray.500">
-                      Government tax on service
+                      Included in the customer total — not added on top
                     </Text>
                   </Box>
                   <Text fontSize="sm" fontWeight="700" color="orange.600">
@@ -212,24 +212,26 @@ export default function TransactionDetailDrawer({ isOpen, onClose, data, source 
                   </Text>
                 </Flex>
 
-                <Flex justify="space-between" align="center" w="100%" px={4} py={3}>
-                  <Box>
-                    <HStack spacing={1.5}>
-                      <Text fontSize="sm" fontWeight="600" color={isDark ? "gray.200" : "gray.800"}>
-                        Customer Tip
+                {tipAmount > 0 && (
+                  <Flex justify="space-between" align="center" w="100%" px={4} py={3}>
+                    <Box>
+                      <HStack spacing={1.5}>
+                        <Text fontSize="sm" fontWeight="600" color={isDark ? "gray.200" : "gray.800"}>
+                          Customer Tip
+                        </Text>
+                        <Text fontSize="2xs" px={1.5} py={0.5} bg="purple.50" color="purple.700" borderRadius="md" fontWeight="bold">
+                          100% to Tech
+                        </Text>
+                      </HStack>
+                      <Text fontSize="2xs" color="gray.500">
+                        Zero platform deduction on tips
                       </Text>
-                      <Text fontSize="2xs" px={1.5} py={0.5} bg="purple.50" color="purple.700" borderRadius="md" fontWeight="bold">
-                        100% to Tech
-                      </Text>
-                    </HStack>
-                    <Text fontSize="2xs" color="gray.500">
-                      Zero platform deduction on tips
+                    </Box>
+                    <Text fontSize="sm" fontWeight="700" color="purple.600">
+                      {formatINR(tipAmount)}
                     </Text>
-                  </Box>
-                  <Text fontSize="sm" fontWeight="700" color="purple.600">
-                    {formatINR(tipAmount)}
-                  </Text>
-                </Flex>
+                  </Flex>
+                )}
 
                 <Flex justify="space-between" align="center" w="100%" px={4} py={3} bg={isDark ? "gray.850" : "purple.50"}>
                   <Box>

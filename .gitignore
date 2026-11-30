@@ -44,6 +44,7 @@ target/
 tests/.env
 !.env.example
 !.env.template
+public/env-config.js
 
 # ------------------------------------------------------------------------------
 # Testing, Coverage & Playwright Reports
@@ -55,6 +56,15 @@ coverage/
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+__tests__/
+*.test.js
+*.test.jsx
+*.test.ts
+*.test.tsx
+*.spec.js
+*.spec.jsx
+*.spec.ts
+*.spec.tsx
 
 # ------------------------------------------------------------------------------
 # Logs & Diagnostic Outputs

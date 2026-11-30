@@ -23,7 +23,6 @@ import {
 import { SidebarResponsive } from "components/Sidebar/Sidebar";
 import React from "react";
 import { NavLink } from "react-router-dom";
-import routes from "routes.js";
 
 export default function AuthNavbar(props) {
   const { logo, logoText, secondary, ...rest } = props;
@@ -147,7 +146,6 @@ export default function AuthNavbar(props) {
             hamburgerColor={hamburgerColor}
             logoText={props.logoText}
             secondary={props.secondary}
-            routes={routes}
             logo={
               <Stack direction="row" spacing="12px" align="center" justify="center">
                 <ArgonLogoDark w="74px" h="27px" />

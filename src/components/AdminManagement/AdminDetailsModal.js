@@ -36,6 +36,7 @@ import {
   FaUserSlash,
   FaEllipsisV,
   FaChevronDown,
+  FaTimes,
 } from "react-icons/fa";
 import { MdOutlinePending, MdOutlineVerifiedUser, MdOutlineAccountBalance } from "react-icons/md";
 
@@ -344,16 +345,16 @@ export default function AdminDetailsModal({
           </Flex>
 
           <Flex gap={2} flexWrap="wrap" align="center">
-            {onToggleTraining && !selectedTechnician.trainingCompleted && (
+            {onToggleTraining && (
               <Button
                 size="sm"
-                colorScheme="teal"
-                variant="solid"
-                leftIcon={<FaUserGraduate />}
-                onClick={() => onToggleTraining(selectedTechnician, true)}
+                colorScheme={selectedTechnician.trainingCompleted ? "gray" : "teal"}
+                variant={selectedTechnician.trainingCompleted ? "outline" : "solid"}
+                leftIcon={selectedTechnician.trainingCompleted ? <FaTimes /> : <FaUserGraduate />}
+                onClick={() => onToggleTraining(selectedTechnician, !selectedTechnician.trainingCompleted)}
                 isLoading={loading}
               >
-                Approve Gate 1 Training
+                {selectedTechnician.trainingCompleted ? "Mark Training Incomplete" : "Approve Gate 1 Training"}
               </Button>
             )}
 
@@ -641,7 +642,17 @@ export default function AdminDetailsModal({
                     <Box p={3} bg="gray.50" borderRadius="8px">
                       <Text color="gray.500" fontWeight="medium">Account Number</Text>
                       <Text fontWeight="bold" fontFamily="monospace" color="gray.800" mt={0.5}>
-                        {bankDetails.accountNumber || "N/A"}
+                        {(() => {
+                          const raw = String(bankDetails.accountNumber || "");
+                          if (!raw) return "N/A";
+                          const isHash = raw.length === 64 && /^[a-f0-9]{64}$/i.test(raw);
+                          if (isHash) return `•••• •••• ${raw.slice(-4)}`;
+                          if (raw.includes("X") || raw.includes("*") || raw.includes("•")) {
+                            return `•••• •••• ${raw.slice(-4)}`;
+                          }
+                          const digits = raw.replace(/\D/g, "");
+                          return digits.length >= 8 ? digits.replace(/(\d{4})/g, "$1 ").trim() : raw;
+                        })()}
                       </Text>
                     </Box>
 

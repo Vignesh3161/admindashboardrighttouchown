@@ -31,7 +31,7 @@ import {
   FaExclamationTriangle,
 } from "react-icons/fa";
 import { MdRefresh } from "react-icons/md";
-import { useAppToast } from "components/feedback";
+import { useAppToast, ErrorState } from "components/feedback";
 import StatusBadge from "components/common/StatusBadge";
 import { StatsGridSkeleton, TableSkeleton } from "components/common";
 import { getZoneHealthDashboard } from "api/scheduling";
@@ -43,18 +43,34 @@ export default function ZoneHealthTab() {
 
   const [healthData, setHealthData] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(null);
 
   const loadHealth = useCallback(async () => {
     setLoading(true);
-    const { data, error } = await getZoneHealthDashboard();
-    setLoading(false);
-
-    if (error) {
-      toast.error(error, { title: "Could not load zone health telemetry", duration: 3000, isClosable: true });
-      return;
+    setLoadError(null);
+    try {
+      const { data, error } = await getZoneHealthDashboard();
+      if (error) {
+        setLoadError(error);
+        toast.error(error, {
+          title: "Could not load zone health telemetry",
+          duration: 3000,
+          isClosable: true,
+        });
+        return;
+      }
+      setHealthData(data?.result ?? data?.data ?? data ?? null);
+    } catch (err) {
+      console.error("loadHealth error:", err);
+      setLoadError(err);
+      toast.error(err, {
+        title: "Could not load zone health telemetry",
+        duration: 3000,
+        isClosable: true,
+      });
+    } finally {
+      setLoading(false);
     }
-
-    setHealthData(data?.result ?? data?.data ?? data ?? null);
   }, [toast]);
 
   useEffect(() => {
@@ -102,6 +118,15 @@ export default function ZoneHealthTab() {
         <Box py={4}>
           <StatsGridSkeleton count={4} />
           <TableSkeleton rows={5} columns={5} />
+        </Box>
+      ) : loadError && !healthData ? (
+        <Box py={8}>
+          <ErrorState
+            error={loadError}
+            title="Failed to load zone health telemetry"
+            onRetry={loadHealth}
+            retryLabel="Reload Telemetry"
+          />
         </Box>
       ) : !healthData ? (
         <Center py={16}>

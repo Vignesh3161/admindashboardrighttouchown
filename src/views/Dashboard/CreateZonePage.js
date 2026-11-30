@@ -13,9 +13,9 @@ import {
   FormLabel,
   Switch,
   Icon,
-  useToast,
   Grid,
 } from "@chakra-ui/react";
+import { useAppToast } from "components/feedback";
 import {
   MdMap,
   MdArrowBack,
@@ -49,7 +49,7 @@ export default function CreateZonePage({ isEditing: isEditingProp }) {
   const navigate = useNavigate();
   const { id: routeId } = useParams();
   const [searchParams] = useSearchParams();
-  const toast = useToast();
+  const toast = useAppToast();
 
   const isEditing = Boolean(isEditingProp || routeId);
   const zoneId = routeId || searchParams.get("id");

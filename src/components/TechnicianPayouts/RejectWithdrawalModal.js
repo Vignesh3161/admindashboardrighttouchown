@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import AppModal from "components/common/AppModal";
 import { useAppToast } from "components/feedback";
@@ -51,6 +51,7 @@ export default function RejectWithdrawalModal({
 
   const [reason, setReason] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState("");
 
   const requestedPaise =
@@ -68,6 +69,7 @@ export default function RejectWithdrawalModal({
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg("");
 
     const trimmed = reason.trim();
@@ -76,6 +78,7 @@ export default function RejectWithdrawalModal({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const { data, error } = await rejectWithdrawal(withdrawal._id, {
@@ -104,6 +107,7 @@ export default function RejectWithdrawalModal({
     } catch (err) {
       setErrorMsg(err.message || "Failed to reject withdrawal.");
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

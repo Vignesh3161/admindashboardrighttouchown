@@ -80,9 +80,9 @@ export const designTokens = {
     height: "7px",
     track: { light: "#F1F5F9", dark: "#1E293B" },
     thumb: {
-      vertical: "linear-gradient(180deg, #FE2934 0%, #FF5252 60%, rgba(254, 41, 52, 0.25) 100%)",
-      horizontal: "linear-gradient(90deg, #FE2934 0%, #FF5252 60%, rgba(254, 41, 52, 0.25) 100%)",
-      hover: "#E02424",
+      vertical: "linear-gradient(180deg, #0D9488 0%, #14B8A6 60%, rgba(13, 148, 136, 0.25) 100%)",
+      horizontal: "linear-gradient(90deg, #0D9488 0%, #14B8A6 60%, rgba(13, 148, 136, 0.25) 100%)",
+      hover: "#0F766E",
     },
   },
 };

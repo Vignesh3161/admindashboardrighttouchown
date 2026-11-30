@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import AppModal from "components/common/AppModal";
 import { useAppToast } from "components/feedback";
@@ -8,6 +8,7 @@ import {
   HStack,
   Flex,
   FormControl,
+  FormHelperText,
   FormLabel,
   Input,
   InputGroup,
@@ -34,9 +35,19 @@ import {
   FaShieldAlt,
 } from "react-icons/fa";
 import { approveWithdrawal, approveManualPayout } from "api/wallet";
+import { parseRupeesToPaise } from "utils/money";
 import FinancialBreakdown, { formatInr } from "./FinancialBreakdown";
 
 const PENALTY_PRESETS = [0, 100, 250, 500, 1000];
+const OBJECT_ID_PATTERN = /^[a-f0-9]{24}$/i;
+
+const isInvalidDeductionInput = (value) => {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed) return false;
+  const cleaned = trimmed.replace(/[₹,\s]/g, "");
+  if (/^0+(\.0{1,2})?$/.test(cleaned)) return false;
+  return parseRupeesToPaise(trimmed) === null;
+};
 
 export default function ApproveWithdrawalModal({
   isOpen,
@@ -51,10 +62,13 @@ export default function ApproveWithdrawalModal({
 
   const [penaltyAmount, setPenaltyAmount] = useState("");
   const [penaltyReason, setPenaltyReason] = useState("");
+  const [penaltyCaseId, setPenaltyCaseId] = useState("");
   const [commissionAmount, setCommissionAmount] = useState("");
   const [otherDeductions, setOtherDeductions] = useState("");
+  const [otherDeductionsReason, setOtherDeductionsReason] = useState("");
   const [adminNote, setAdminNote] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState("");
 
   const requestedPaise =
@@ -72,6 +86,8 @@ export default function ApproveWithdrawalModal({
     withdrawal?.requiresDualApproval ||
     (withdrawal?.origin === "admin_direct" && isHighValue)
   );
+  const isManualPayoutApproval =
+    withdrawal?.origin === "admin_direct" && isDualApproval;
 
   // Maker-checker segregation of duties: user cannot approve a withdrawal they initiated
   const currentUserId =
@@ -89,9 +105,13 @@ export default function ApproveWithdrawalModal({
   );
 
   // Calculate live preview
-  const penaltyPaise = Math.round(parseFloat(penaltyAmount || 0) * 100);
-  const commissionPaise = Math.round(parseFloat(commissionAmount || 0) * 100);
-  const otherPaise = Math.round(parseFloat(otherDeductions || 0) * 100);
+  const penaltyPaise = parseRupeesToPaise(penaltyAmount) ?? 0;
+  const commissionPaise = parseRupeesToPaise(commissionAmount) ?? 0;
+  const otherPaise = parseRupeesToPaise(otherDeductions) ?? 0;
+  const hasInvalidDeduction =
+    isInvalidDeductionInput(penaltyAmount) ||
+    isInvalidDeductionInput(commissionAmount) ||
+    isInvalidDeductionInput(otherDeductions);
   const totalDeductionsPaise = penaltyPaise + commissionPaise + otherPaise;
   const netPaise = requestedPaise - totalDeductionsPaise;
 
@@ -99,8 +119,10 @@ export default function ApproveWithdrawalModal({
     if (isOpen) {
       setPenaltyAmount("");
       setPenaltyReason("");
+      setPenaltyCaseId("");
       setCommissionAmount("");
       setOtherDeductions("");
+      setOtherDeductionsReason("");
       setAdminNote("");
       setErrorMsg("");
       setIsSubmitting(false);
@@ -109,6 +131,7 @@ export default function ApproveWithdrawalModal({
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg("");
 
     if (isInitiator) {
@@ -123,29 +146,49 @@ export default function ApproveWithdrawalModal({
       return;
     }
 
+    if (penaltyPaise > 0 && !OBJECT_ID_PATTERN.test(penaltyCaseId.trim())) {
+      setErrorMsg(
+        "A valid applied penalty case ID is required when applying a penalty deduction."
+      );
+      return;
+    }
+
+    if (otherPaise > 0 && !otherDeductionsReason.trim()) {
+      setErrorMsg("A reason is required for other deductions.");
+      return;
+    }
+
+    if (hasInvalidDeduction) {
+      setErrorMsg(
+        "Deductions must be valid amounts greater than zero with up to two decimals."
+      );
+      return;
+    }
+
     if (netPaise <= 0) {
       setErrorMsg("Net payable payout amount must be greater than zero.");
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
+      const deductionPayload = {
+        penaltyPaise,
+        penaltyReason: penaltyPaise > 0 ? penaltyReason.trim() : undefined,
+        penaltyCaseId: penaltyPaise > 0 ? penaltyCaseId.trim() : undefined,
+        commissionPaise,
+        otherDeductionsPaise: otherPaise,
+        otherDeductionsReason:
+          otherPaise > 0 ? otherDeductionsReason.trim() : undefined,
+        adminNote: adminNote.trim() || undefined,
+      };
+
       let result;
-      if (withdrawal?.origin === "admin_direct" && isDualApproval) {
-        // High-value admin direct payout dual-approval endpoint
-        result = await approveManualPayout(withdrawal._id, {
-          adminNote: adminNote.trim() || undefined,
-        });
+      if (isManualPayoutApproval) {
+        result = await approveManualPayout(withdrawal._id);
       } else {
-        // Standard technician request approval with optional deductions
-        const payload = {
-          penaltyDeductionPaise: penaltyPaise,
-          penaltyReason: penaltyPaise > 0 ? penaltyReason.trim() : undefined,
-          commissionDeductionPaise: commissionPaise,
-          otherDeductionsPaise: otherPaise,
-          adminNote: adminNote.trim() || undefined,
-        };
-        result = await approveWithdrawal(withdrawal._id, payload);
+        result = await approveWithdrawal(withdrawal._id, deductionPayload);
       }
 
       const { data, error } = result;
@@ -156,9 +199,21 @@ export default function ApproveWithdrawalModal({
         return;
       }
 
+      const approvedNetPaise = Number(data?.result?.netPayoutAmountPaise);
+      const approvedPenaltyPaise = Number(data?.result?.penaltyDeductionPaise);
+      const penaltyCapped =
+        penaltyPaise > 0 &&
+        Number.isFinite(approvedPenaltyPaise) &&
+        approvedPenaltyPaise < penaltyPaise;
+      const netDescription = Number.isFinite(approvedNetPaise)
+        ? formatInr(approvedNetPaise)
+        : formatInr(netPaise);
+
       toast({
         title: isDualApproval ? "Dual Approval Granted" : "Withdrawal Approved",
-        description: `Disbursement of ${formatInr(netPaise)} is approved. Now ready for offline bank transfer.`,
+        description: penaltyCapped
+          ? `Penalty deduction capped to ${formatInr(approvedPenaltyPaise)}. Disbursement of ${netDescription} is approved and ready for offline bank transfer.`
+          : `Disbursement of ${netDescription} is approved. Now ready for offline bank transfer.`,
         status: "success",
         duration: 4000,
         isClosable: true,
@@ -169,6 +224,7 @@ export default function ApproveWithdrawalModal({
     } catch (err) {
       setErrorMsg(err.message || "Failed to approve withdrawal.");
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -267,7 +323,11 @@ export default function ApproveWithdrawalModal({
               isDisabled={
                 isInitiator ||
                 netPaise <= 0 ||
-                (penaltyPaise > 0 && !penaltyReason.trim()) ||
+                (penaltyPaise > 0 &&
+                  (!penaltyReason.trim() ||
+                    !OBJECT_ID_PATTERN.test(penaltyCaseId.trim()))) ||
+                (otherPaise > 0 && !otherDeductionsReason.trim()) ||
+                hasInvalidDeduction ||
                 isSubmitting
               }
             >
@@ -403,6 +463,27 @@ export default function ApproveWithdrawalModal({
 
           {/* ================= RIGHT COLUMN: ADJUSTMENTS & NOTES ================= */}
           <VStack spacing={4} align="stretch">
+            {isManualPayoutApproval ? (
+              <Alert
+                status="info"
+                borderRadius="12px"
+                variant="left-accent"
+                bg="purple.50"
+                borderColor="purple.500"
+              >
+                <AlertIcon as={FaShieldAlt} color="purple.600" />
+                <Box>
+                  <AlertTitle fontWeight="800" fontSize="sm" color="purple.900">
+                    Deductions Not Applied on Second-Admin Approval
+                  </AlertTitle>
+                  <AlertDescription fontSize="xs" color="purple.800">
+                    The dual-approval endpoint only authorizes the payout. Approve
+                    it, then use Wallet Adjustment to record any penalty, bonus, or
+                    correction.
+                  </AlertDescription>
+                </Box>
+              </Alert>
+            ) : (
             <Box
               p={4}
               borderRadius="14px"
@@ -442,7 +523,11 @@ export default function ApproveWithdrawalModal({
                     <WrapItem key={amt}>
                       <Button
                         size="xs"
-                        variant={parseFloat(penaltyAmount || 0) === amt ? "solid" : "outline"}
+                        variant={
+                          parseRupeesToPaise(penaltyAmount) === amt * 100
+                            ? "solid"
+                            : "outline"
+                        }
                         colorScheme="red"
                         borderRadius="full"
                         onClick={() => setPenaltyAmount(amt > 0 ? String(amt) : "")}
@@ -471,6 +556,29 @@ export default function ApproveWithdrawalModal({
                     fontWeight="600"
                     borderColor="red.300"
                   />
+                </FormControl>
+              )}
+
+              {penaltyPaise > 0 && (
+                <FormControl isRequired mb={3}>
+                  <FormLabel fontSize="xs" fontWeight="700" color="red.600">
+                    Applied Penalty Case ID
+                  </FormLabel>
+                  <Input
+                    size="md"
+                    borderRadius="10px"
+                    placeholder="Paste the complaint/penalty case ObjectId (applied state)"
+                    value={penaltyCaseId}
+                    onChange={(e) => setPenaltyCaseId(e.target.value)}
+                    isDisabled={isSubmitting || isInitiator}
+                    fontWeight="600"
+                    fontFamily="mono"
+                    borderColor="red.300"
+                  />
+                  <FormHelperText fontSize="2xs">
+                    Required by the server. The case must be in 'applied' state
+                    and belong to this technician.
+                  </FormHelperText>
                 </FormControl>
               )}
 
@@ -519,7 +627,26 @@ export default function ApproveWithdrawalModal({
                   />
                 </InputGroup>
               </FormControl>
+
+              {otherPaise > 0 && (
+                <FormControl isRequired mb={3}>
+                  <FormLabel fontSize="xs" fontWeight="700" color="orange.600">
+                    Other Deduction Reason
+                  </FormLabel>
+                  <Input
+                    size="md"
+                    borderRadius="10px"
+                    placeholder="Reason for other deductions (audited, max 50% of requested)"
+                    value={otherDeductionsReason}
+                    onChange={(e) => setOtherDeductionsReason(e.target.value)}
+                    isDisabled={isSubmitting || isInitiator}
+                    fontWeight="600"
+                    borderColor="orange.300"
+                  />
+                </FormControl>
+              )}
             </Box>
+            )}
 
             {/* Decision Note */}
             <FormControl>

@@ -40,7 +40,8 @@ import {
   FaCheckCircle,
   FaBan,
   FaUndoAlt,
-  FaPaperPlane,
+  FaWallet,
+  FaShieldAlt,
 } from "react-icons/fa";
 import { MdFileDownload, MdArrowDropDown } from "react-icons/md";
 
@@ -48,14 +49,12 @@ import RefreshButton from "components/common/RefreshButton";
 
 // Reusable TechnicianPayouts Components
 import {
-  PayoutSummaryCards,
   TechnicianPayoutsTable,
   WithdrawalDetailsDrawer,
   PayoutReceiptModal,
   RecordBankTransferModal,
   ApproveWithdrawalModal,
   RejectWithdrawalModal,
-  PayoutFlowPipeline,
   TechnicianProfileDrawer,
   PayoutSettingsModal,
   RevertPaidModal,
@@ -63,6 +62,8 @@ import {
   TechnicianWalletDetailsCard,
   TechnicianSearchCombobox,
   SendMoneyModal,
+  TechnicianWalletAdjustmentModal,
+  PenaltyPolicyTab,
 } from "components/TechnicianPayouts";
 
 import {
@@ -88,6 +89,7 @@ import {
   selectAutoPayoutSummary,
 } from "store/slices/walletSlice";
 import { selectIsOwner, selectRole } from "store/slices/authSlice";
+import { isWalletAdjustmentEnabled } from "config/featureFlags";
 
 // Status tab definitions mapped to backend withdrawal statuses
 const STATUS_TABS = [
@@ -124,6 +126,7 @@ export default function TechnicianPayouts() {
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState(null);
 
   // Selected Technician filter
   const [selectedTechFilter, setSelectedTechFilter] = useState("");
@@ -146,6 +149,9 @@ export default function TechnicianPayouts() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSendMoneyOpen, setIsSendMoneyOpen] = useState(false);
   const [sendMoneyInitialTechId, setSendMoneyInitialTechId] = useState("");
+  const [isWalletAdjustmentOpen, setIsWalletAdjustmentOpen] = useState(false);
+  const [walletAdjustmentInitialSource, setWalletAdjustmentInitialSource] = useState("bonus");
+  const [walletAdjustmentInitialTechId, setWalletAdjustmentInitialTechId] = useState("");
   const [walletRefreshKey, setWalletRefreshKey] = useState(0);
 
   // 1. Load User from localStorage
@@ -186,6 +192,7 @@ export default function TechnicianPayouts() {
   // 4. Fetch Withdrawals with Active Filters & Server-Side Pagination
   const fetchWithdrawalsList = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const activeTabObj = STATUS_TABS.find((t) => t.id === activeTabId);
       const params = {
@@ -214,11 +221,13 @@ export default function TechnicianPayouts() {
       const { data, error } = await getWithdrawals(params);
 
       if (error) {
+        setLoadError(error);
         toast.error(error, { title: "Error Loading Withdrawals", duration: 4000, isClosable: true });
         setWithdrawals([]);
         setTotalRecords(0);
         setTotalPages(1);
       } else {
+        setLoadError(null);
         const list = Array.isArray(data?.result)
           ? data.result
           : Array.isArray(data?.requests)
@@ -236,6 +245,8 @@ export default function TechnicianPayouts() {
       }
     } catch (err) {
       console.error("fetchWithdrawalsList error:", err);
+      setLoadError(err);
+      toast.error(err, { title: "Error Loading Withdrawals", duration: 4000, isClosable: true });
       setWithdrawals([]);
     } finally {
       setLoading(false);
@@ -271,6 +282,12 @@ export default function TechnicianPayouts() {
         : techOrId?._id || techOrId?.id || techOrId?.technicianId || "";
     setSendMoneyInitialTechId(id || selectedTechFilter || "");
     setIsSendMoneyOpen(true);
+  };
+
+  const handleOpenWalletAdjustment = (source = "bonus", technicianId = "") => {
+    setWalletAdjustmentInitialSource(source);
+    setWalletAdjustmentInitialTechId(technicianId || "");
+    setIsWalletAdjustmentOpen(true);
   };
 
   const handleSendMoneySuccess = () => {
@@ -451,16 +468,32 @@ export default function TechnicianPayouts() {
           {/* Header Action Buttons */}
           <HStack spacing={3} flexWrap="wrap">
             {/* Payout Policy & Limits Modal Button */}
-            <Button
-              size="sm"
-              variant="outline"
-              borderRadius="10px"
-              fontWeight="700"
-              leftIcon={<FaSlidersH size={13} />}
-              onClick={() => setIsSettingsOpen(true)}
-            >
-              Withdrawal Limits & Policy
-            </Button>
+            {isOwner && (
+              <Button
+                size="sm"
+                variant="outline"
+                borderRadius="10px"
+                fontWeight="700"
+                leftIcon={<FaSlidersH size={13} />}
+                onClick={() => setIsSettingsOpen(true)}
+              >
+                Withdrawal Limits & Policy
+              </Button>
+            )}
+
+            {isOwner && isWalletAdjustmentEnabled() && (
+              <Button
+                size="sm"
+                variant="outline"
+                borderRadius="10px"
+                fontWeight="700"
+                colorScheme="teal"
+                leftIcon={<FaWallet size={13} />}
+                onClick={() => handleOpenWalletAdjustment("bonus")}
+              >
+                Wallet Adjustment
+              </Button>
+            )}
 
             {/* Export Menu */}
             <Menu placement="bottom-end">
@@ -563,6 +596,23 @@ export default function TechnicianPayouts() {
               </Badge>
             </HStack>
           </Button>
+          {isOwner && (
+            <Button
+              size="sm"
+              borderRadius="10px"
+              variant={consoleMode === "penalty" ? "solid" : "ghost"}
+              colorScheme={consoleMode === "penalty" ? "teal" : "gray"}
+              leftIcon={<FaShieldAlt />}
+              onClick={() => setConsoleMode("penalty")}
+              fontWeight="800"
+              fontSize="xs"
+              px={4}
+            >
+              <HStack spacing={2}>
+                <Text>Penalty & Policy</Text>
+              </HStack>
+            </Button>
+          )}
         </HStack>
         </Box>
 
@@ -721,6 +771,7 @@ export default function TechnicianPayouts() {
                   <TechnicianPayoutsTable
                     withdrawals={withdrawals}
                     loading={loading}
+                    error={loadError}
                     page={page}
                     totalPages={totalPages}
                     total={totalRecords}
@@ -761,6 +812,18 @@ export default function TechnicianPayouts() {
               setSelectedTechFilter(id);
               setConsoleMode("queue");
             }}
+          />
+        )}
+
+        {/* ================= MODE C: PENALTY & POLICY ================= */}
+        {consoleMode === "penalty" && isOwner && (
+          <PenaltyPolicyTab
+            technicians={techniciansList}
+            isOwner={isOwner}
+            onRecordManualPenalty={(techId) =>
+              handleOpenWalletAdjustment("penalty", techId)
+            }
+            onChanged={refreshSummaries}
           />
         )}
       </VStack>
@@ -883,11 +946,33 @@ export default function TechnicianPayouts() {
         />
       )}
 
+      {/* Manual Technician Wallet Adjustment Modal */}
+      {isWalletAdjustmentOpen && (
+        <TechnicianWalletAdjustmentModal
+          isOpen={isWalletAdjustmentOpen}
+          onClose={() => {
+            setIsWalletAdjustmentOpen(false);
+            setWalletAdjustmentInitialSource("bonus");
+            setWalletAdjustmentInitialTechId("");
+          }}
+          technicians={techniciansList}
+          initialTechnicianId={walletAdjustmentInitialTechId}
+          initialSource={walletAdjustmentInitialSource}
+          isOwner={isOwner}
+          onSuccess={() => {
+            setWalletRefreshKey((key) => key + 1);
+            refreshSummaries();
+            dispatch(fetchTechniciansShared({ force: true }));
+          }}
+        />
+      )}
+
       {/* Global Payout Policy & Limits Modal */}
       {isSettingsOpen && (
         <PayoutSettingsModal
           isOpen={isSettingsOpen}
           onClose={() => setIsSettingsOpen(false)}
+          isOwner={isOwner}
           onSuccess={() => {
             refreshSummaries();
           }}

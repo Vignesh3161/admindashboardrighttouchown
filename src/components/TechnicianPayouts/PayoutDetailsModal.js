@@ -10,8 +10,6 @@ import {
   VStack,
   Icon,
   Button,
-  Center,
-  Spinner,
   SimpleGrid,
   Divider,
 } from "@chakra-ui/react";
@@ -20,6 +18,8 @@ import {
   FaCheckCircle,
   FaLock,
 } from "react-icons/fa";
+import { formatInr } from "./FinancialBreakdown";
+import { resolvePenaltyPaise } from "./payoutPenalty";
 
 export default function PayoutDetailsModal({
   isOpen,
@@ -78,7 +78,7 @@ export default function PayoutDetailsModal({
                 <VStack spacing="6px" align="stretch" fontSize="xs">
                   <Flex justify="space-between"><Text color="gray.600">Requested Amount:</Text><Text fontWeight="bold">₹{(selectedDetailsWd?.amount || 0).toLocaleString("en-IN")}</Text></Flex>
                   <Flex justify="space-between" color="purple.700"><Text>- Platform Commission Cut:</Text><Text fontWeight="bold">₹{(selectedDetailsWd?.commissionAmount || 0).toLocaleString("en-IN")}</Text></Flex>
-                  <Flex justify="space-between" color="red.600"><Text>- Admin Penalty Deductions:</Text><Text fontWeight="bold">₹{(selectedDetailsWd?.penaltyAmount || 0).toLocaleString("en-IN")}</Text></Flex>
+                  <Flex justify="space-between" color="red.600"><Text>- Admin Penalty Deductions:</Text><Text fontWeight="bold">{formatInr(resolvePenaltyPaise(selectedDetailsWd))}</Text></Flex>
                   {selectedDetailsWd?.penaltyReason && <Text fontSize="3xs" color="red.600" pl="10px">Reason: {selectedDetailsWd.penaltyReason}</Text>}
                   <Flex justify="space-between" color="orange.600"><Text>- Other Deductions:</Text><Text fontWeight="bold">₹{(selectedDetailsWd?.otherDeductions || 0).toLocaleString("en-IN")}</Text></Flex>
                   <Divider my="6px" borderColor="teal.300" />

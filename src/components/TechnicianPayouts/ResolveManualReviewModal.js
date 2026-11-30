@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import AppModal from "components/common/AppModal";
 import { useAppToast } from "components/feedback";
 import {
@@ -31,6 +31,7 @@ export default function ResolveManualReviewModal({
 
   const [decision, setDecision] = useState("complete");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState("");
 
   const grossPaise =
@@ -51,6 +52,7 @@ export default function ResolveManualReviewModal({
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg("");
 
     if (!["complete", "revert"].includes(decision)) {
@@ -58,6 +60,7 @@ export default function ResolveManualReviewModal({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const { data, error } = await resolveManualReviewPayout(withdrawal._id, {
@@ -83,6 +86,7 @@ export default function ResolveManualReviewModal({
     } catch (err) {
       setErrorMsg(err.message || "Failed to resolve manual review payout.");
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

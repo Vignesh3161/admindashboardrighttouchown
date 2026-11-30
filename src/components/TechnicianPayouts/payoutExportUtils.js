@@ -10,6 +10,8 @@
  * - Integer paise to INR rupees conversion.
  */
 
+import { resolvePenaltyPaise } from "./payoutPenalty";
+
 /**
  * Sanitizes a cell value to prevent CSV / Spreadsheet formula injection.
  * @param {any} value
@@ -70,7 +72,7 @@ export const generateWithdrawalsCsv = (withdrawals = []) => {
       item.amountPaise ??
       (item.amount ? Math.round(item.amount * 100) : 0);
     const commPaise = item.commissionDeductionPaise ?? (item.commissionAmount ? Math.round(item.commissionAmount * 100) : 0);
-    const penaltyPaise = item.penaltyDeductionPaise ?? (item.penaltyAmount ? Math.round(item.penaltyAmount * 100) : 0);
+    const penaltyPaise = resolvePenaltyPaise(item);
     const netPaise =
       item.netPayoutAmountPaise ??
       item.financials?.netPayoutAmountPaise ??
@@ -149,7 +151,7 @@ export const generateBulkBankCsv = (withdrawals = []) => {
       item.amountPaise ??
       (item.amount ? Math.round(item.amount * 100) : 0);
     const commPaise = item.commissionDeductionPaise ?? 0;
-    const penaltyPaise = item.penaltyDeductionPaise ?? 0;
+    const penaltyPaise = resolvePenaltyPaise(item);
     const netPaise =
       item.netPayoutAmountPaise ??
       item.financials?.netPayoutAmountPaise ??

@@ -141,7 +141,19 @@ export default function BankDetailsModal({
                         </Box>
                         <Box>
                           <Text fontSize="10px" color="gray.400" textTransform="uppercase">Account Number</Text>
-                          <Text fontSize="sm" fontWeight="bold" fontFamily="monospace">{bankDetails.accountNumber || "N/A"}</Text>
+                          <Text fontSize="sm" fontWeight="bold" fontFamily="monospace">
+                            {(() => {
+                              const raw = String(bankDetails.accountNumber || "");
+                              if (!raw) return "N/A";
+                              const isHash = raw.length === 64 && /^[a-f0-9]{64}$/i.test(raw);
+                              if (isHash) return `•••• •••• ${raw.slice(-4)}`;
+                              if (raw.includes("X") || raw.includes("*") || raw.includes("•")) {
+                                return `•••• •••• ${raw.slice(-4)}`;
+                              }
+                              const digits = raw.replace(/\D/g, "");
+                              return digits.length >= 8 ? digits.replace(/(\d{4})/g, "$1 ").trim() : raw;
+                            })()}
+                          </Text>
                         </Box>
                         <Box>
                           <Text fontSize="10px" color="gray.400" textTransform="uppercase">IFSC Code</Text>

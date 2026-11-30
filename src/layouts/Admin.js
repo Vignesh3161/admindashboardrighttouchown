@@ -10,6 +10,7 @@ import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import routes from "routes.js";
 import MainPanel from "components/Layout/MainPanel";
 import { PageSkeleton } from "components/common";
+import ErrorBoundary from "components/feedback/ErrorBoundary";
 
 import { useAppDispatch, useAppSelector } from "store/hooks";
 import {
@@ -97,30 +98,6 @@ export default function Dashboard(props) {
     [userRole]
   );
 
-  // Filter routes for sidebar - privileged dashboard routes only.
-  const filteredRoutes = useMemo(() => {
-    if (!userRole) return [];
-
-    const filterRoutes = (routesArray) => {
-      return routesArray
-        .filter((route) => {
-          if (route.collapse) return true;
-          return canAccessRoute(route);
-        })
-        .map((route) => {
-          if (route.collapse && route.views) {
-            const filteredViews = filterRoutes(route.views);
-            if (filteredViews.length === 0) return null;
-            return { ...route, views: filteredViews };
-          }
-          return route;
-        })
-        .filter(Boolean);
-    };
-
-    return filterRoutes(routes);
-  }, [canAccessRoute, userRole]);
-
   // Accessible dashboard routes for the current role
   const accessibleRoutes = useMemo(() => {
     if (!isPrivilegedRole(userRole)) return [];
@@ -160,7 +137,11 @@ export default function Dashboard(props) {
           <Route
             key={route.key}
             path={route.path}
-            element={route.element}
+            element={
+              <ErrorBoundary resetKeys={[location.pathname]} variant="section">
+                {route.element}
+              </ErrorBoundary>
+            }
           />
         ))}
 
@@ -220,7 +201,6 @@ export default function Dashboard(props) {
     <Box minH="100vh" bg="gray.50">
       {/* Mobile Drawer Sidebar */}
       <SidebarResponsive
-        routes={filteredRoutes}
         isOpen={isSidebarOpen}
         onOpen={onSidebarOpen}
         onClose={onSidebarClose}
@@ -228,7 +208,6 @@ export default function Dashboard(props) {
 
       {/* Desktop Fixed Sidebar */}
       <Sidebar
-        routes={filteredRoutes}
         isCollapsed={isCollapsed}
         onToggleCollapse={handleToggleCollapse}
         {...rest}
@@ -252,7 +231,7 @@ export default function Dashboard(props) {
         willChange="margin-left, width"
         css={{
           scrollbarWidth: "thin",
-          scrollbarColor: "#FE2934 #F1F5F9",
+          scrollbarColor: "#0D9488 #F1F5F9",
           scrollbarGutter: "stable",
           "&::-webkit-scrollbar": {
             width: "7px",
@@ -263,17 +242,17 @@ export default function Dashboard(props) {
             margin: "4px 0",
           },
           "&::-webkit-scrollbar-thumb": {
-            background: "linear-gradient(180deg, #FE2934 0%, #FF5252 60%, rgba(254, 41, 52, 0.25) 100%)",
+            background: "linear-gradient(180deg, #0D9488 0%, #14B8A6 60%, rgba(13, 148, 136, 0.25) 100%)",
             borderRadius: "9999px",
             border: "2px solid transparent",
             backgroundClip: "content-box",
             transition: "all 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
           },
           "&::-webkit-scrollbar-thumb:hover": {
-            background: "linear-gradient(180deg, #E02424 0%, #FE2934 70%, rgba(224, 36, 36, 0.45) 100%)",
+            background: "linear-gradient(180deg, #0F766E 0%, #0D9488 70%, rgba(15, 118, 110, 0.45) 100%)",
             border: "2px solid transparent",
             backgroundClip: "content-box",
-            boxShadow: "0 0 8px rgba(254, 41, 52, 0.45)",
+            boxShadow: "0 0 8px rgba(13, 148, 136, 0.45)",
           },
         }}
       >

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import AppModal from "components/common/AppModal";
 import { useAppToast } from "components/feedback";
@@ -51,6 +51,7 @@ export default function RecordBankTransferModal({
   const [confirmedAmount, setConfirmedAmount] = useState("");
   const [adminNote, setAdminNote] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState("");
 
   // Extract expected net payout
@@ -81,6 +82,7 @@ export default function RecordBankTransferModal({
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg("");
 
     // 1. Validate UTR
@@ -122,6 +124,7 @@ export default function RecordBankTransferModal({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const payload = {
@@ -153,6 +156,7 @@ export default function RecordBankTransferModal({
     } catch (err) {
       setErrorMsg(err.message || "Failed to record bank transfer.");
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

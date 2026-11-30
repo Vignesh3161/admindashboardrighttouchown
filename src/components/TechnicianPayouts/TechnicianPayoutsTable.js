@@ -1,5 +1,5 @@
 import React from "react";
-import { useAppToast } from "components/feedback";
+import { useAppToast, ErrorState } from "components/feedback";
 import {
   Table,
   Thead,
@@ -49,6 +49,7 @@ import { formatInr } from "./FinancialBreakdown";
 export default function TechnicianPayoutsTable({
   withdrawals = [],
   loading = false,
+  error = null,
   page = 1,
   totalPages = 1,
   total = 0,
@@ -181,6 +182,16 @@ export default function TechnicianPayoutsTable({
                 </Td>
               </Tr>
             ))
+          ) : error ? (
+            <Tr>
+              <Td colSpan={6} py={10}>
+                <ErrorState
+                  error={error}
+                  onRetry={onRetry}
+                  retryLabel="Reload Withdrawals"
+                />
+              </Td>
+            </Tr>
           ) : withdrawals.length === 0 ? (
             <Tr>
               <Td colSpan={6} py={16} textAlign="center">

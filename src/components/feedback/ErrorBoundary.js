@@ -62,6 +62,24 @@ class ErrorBoundary extends React.Component {
     }
   }
 
+  componentDidUpdate(prevProps) {
+    const { resetKeys } = this.props;
+    const { hasError } = this.state;
+    if (hasError && resetKeys && prevProps.resetKeys) {
+      const hasChanged = resetKeys.some(
+        (key, idx) => key !== prevProps.resetKeys[idx]
+      );
+      if (hasChanged) {
+        this.resetErrorBoundary();
+      }
+    }
+  }
+
+  resetErrorBoundary = () => {
+    this.props.onReset?.();
+    this.setState({ error: null, hasError: false, isChunkError: false });
+  };
+
   handleReload = () => {
     window.location.reload();
   };
@@ -75,6 +93,24 @@ class ErrorBoundary extends React.Component {
     const { hasError, error, isChunkError: chunkError } = this.state;
     if (!hasError) return this.props.children;
 
+    if (typeof this.props.fallback === "function") {
+      return this.props.fallback({
+        error,
+        isChunkError: chunkError,
+        resetErrorBoundary: this.resetErrorBoundary,
+      });
+    }
+
+    if (this.props.variant === "section") {
+      return (
+        <SectionErrorFallback
+          error={error}
+          onRetry={this.resetErrorBoundary}
+          onReload={this.handleReload}
+        />
+      );
+    }
+
     return (
       <ErrorFallback
         error={error}
@@ -84,6 +120,69 @@ class ErrorBoundary extends React.Component {
       />
     );
   }
+}
+
+function SectionErrorFallback({ error, onRetry, onReload }) {
+  const surface = useColorModeValue("white", "gray.850");
+  const cardBorder = useColorModeValue("gray.200", "gray.700");
+  const titleColor = useColorModeValue("gray.900", "white");
+  const subtitleColor = useColorModeValue("gray.600", "gray.300");
+  const errorMessage =
+    error?.message ||
+    (typeof error === "string"
+      ? error
+      : "An unexpected error occurred while rendering this section.");
+
+  return (
+    <Box
+      p={{ base: 4, md: 6 }}
+      my={4}
+      borderRadius="14px"
+      border="1px solid"
+      borderColor={cardBorder}
+      bg={surface}
+      boxShadow="sm"
+      textAlign="center"
+    >
+      <Flex
+        w="48px"
+        h="48px"
+        borderRadius="full"
+        bg="orange.50"
+        color="orange.500"
+        align="center"
+        justify="center"
+        mx="auto"
+        mb={3}
+      >
+        <Icon as={MdWarningAmber} boxSize={6} />
+      </Flex>
+      <Heading size="sm" color={titleColor} mb={1}>
+        This view encountered an error
+      </Heading>
+      <Text fontSize="xs" color={subtitleColor} maxW="500px" mx="auto" mb={4}>
+        {errorMessage}
+      </Text>
+      <HStack spacing={3} justify="center">
+        <Button
+          size="xs"
+          colorScheme="teal"
+          leftIcon={<MdRefresh />}
+          onClick={onRetry}
+        >
+          Try Again
+        </Button>
+        <Button
+          size="xs"
+          variant="outline"
+          leftIcon={<MdCached />}
+          onClick={onReload}
+        >
+          Reload Page
+        </Button>
+      </HStack>
+    </Box>
+  );
 }
 
 function ErrorFallback({ error, isChunkError: chunkError, onReload, onDashboard }) {
@@ -476,6 +575,10 @@ ErrorFallback.propTypes = {
 
 ErrorBoundary.propTypes = {
   children: PropTypes.node,
+  variant: PropTypes.oneOf(["full", "section"]),
+  resetKeys: PropTypes.array,
+  onReset: PropTypes.func,
+  fallback: PropTypes.func,
 };
 
 export default ErrorBoundary;

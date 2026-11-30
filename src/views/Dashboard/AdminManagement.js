@@ -30,6 +30,7 @@ import {
   MenuButton,
   MenuList,
   MenuItem,
+  Portal,
   Divider,
   SimpleGrid,
 } from "@chakra-ui/react";
@@ -55,10 +56,10 @@ import {
   FaEllipsisV,
   FaCheck,
   FaTimes,
-  FaWallet,
   FaLock,
   FaUnlock,
   FaMoneyBillWave,
+  FaChevronDown,
 } from "react-icons/fa";
 import { freezeTechnicianPayout } from "api/wallet";
 import DataTable from "components/common/DataTable";
@@ -666,25 +667,21 @@ const isTechnicianBankVerified = (admin, kycRecords = []) => {
   );
 };
 
-const isNewTechnician = (admin, kycRecords = []) => {
+const isNewTechnician = (admin) => {
   if (!admin) return false;
-  const isKycVer = isTechnicianKYCVerified(admin, kycRecords);
   const workStatus = admin.workStatus?.toLowerCase() || admin.status?.toLowerCase();
-  // New if workStatus is pending/new or training is not completed or not yet approved
-  return (
-    workStatus === "pending" ||
-    workStatus === "new" ||
-    (!admin.trainingCompleted && !isKycVer) ||
-    (!isKycVer && workStatus !== "approved" && workStatus !== "active" && workStatus !== "inactive" && workStatus !== "suspended")
-  );
+  // New if workStatus is pending, new, or not yet approved/active/suspended/inactive
+  if (workStatus === "approved" || workStatus === "active" || workStatus === "inactive" || workStatus === "suspended") {
+    return false;
+  }
+  return true;
 };
 
-const isActiveTechnician = (admin, kycRecords = []) => {
+const isActiveTechnician = (admin) => {
   if (!admin) return false;
   const workStatus = admin.workStatus?.toLowerCase() || admin.status?.toLowerCase();
-  const isKycVer = isTechnicianKYCVerified(admin, kycRecords);
   if (workStatus === "inactive" || workStatus === "suspended") return false;
-  return workStatus === "approved" || workStatus === "active" || (admin.trainingCompleted && isKycVer);
+  return workStatus === "approved" || workStatus === "active";
 };
 
 function AdminManagement() {
@@ -1243,19 +1240,33 @@ function AdminManagement() {
 
   // Training Status Toggle (Gate 1)
   const handleToggleTraining = async (tech, nextStatus) => {
+    const targetStatus = typeof nextStatus === "boolean" ? nextStatus : !tech.trainingCompleted;
     try {
       setLoading(true);
-      await dispatch(setTrainingStatus({ id: tech._id, completed: nextStatus })).unwrap();
+      await dispatch(setTrainingStatus({ id: tech._id, completed: targetStatus })).unwrap();
       toast({
-        title: nextStatus ? "Training Approved" : "Training Incomplete",
-        description: `Technician ${getTechnicianName(tech, allKycRecords)} marked as ${nextStatus ? "Training Completed" : "Training Incomplete"}.`,
+        title: targetStatus ? "Training Approved" : "Training Incomplete",
+        description: `Technician ${getTechnicianName(tech, allKycRecords)} marked as ${targetStatus ? "Training Completed" : "Training Incomplete"}.`,
         status: "success",
         duration: 3000,
         isClosable: true,
       });
       await fetchData();
       if (selectedTechnician && selectedTechnician._id === tech._id) {
-        setSelectedTechnician((prev) => ({ ...prev, trainingCompleted: nextStatus }));
+        setSelectedTechnician((prev) => ({ ...prev, trainingCompleted: targetStatus }));
+      }
+      if (workStatusPrereqTech && workStatusPrereqTech._id === tech._id) {
+        const updatedTech = { ...workStatusPrereqTech, trainingCompleted: targetStatus };
+        setWorkStatusPrereqTech(updatedTech);
+        const updatedEval = evaluateWorkStatusEligibility(
+          updatedTech,
+          allKycRecords,
+          masterDistricts,
+          isTechnicianKYCVerified,
+          isTechnicianBankVerified,
+          getTechnicianApprovedDistricts
+        );
+        setWorkStatusPrereqEvaluation(updatedEval);
       }
     } catch (err) {
       toast.error(err, { title: "Training Update Error", description: "Failed to update training status.", duration: 3000, isClosable: true });
@@ -1301,11 +1312,10 @@ function AdminManagement() {
         id: tech._id,
         workStatus: workStatus,
         status: workStatus === "approved" ? "Active" : "Inactive",
-        trainingCompleted: tech.trainingCompleted ?? true,
       })).unwrap();
       toast({
         title: "Work Status Updated",
-        description: `Technician status set to ${workStatus}.`,
+        description: `Technician work status set to ${workStatus}.`,
         status: "success",
         duration: 3000,
         isClosable: true,
@@ -1313,6 +1323,9 @@ function AdminManagement() {
       await fetchData();
       if (selectedTechnician && selectedTechnician._id === tech._id) {
         setSelectedTechnician((prev) => ({ ...prev, workStatus: workStatus, status: workStatus === "approved" ? "Active" : "Inactive" }));
+      }
+      if (isWorkStatusPrereqModalOpen) {
+        setIsWorkStatusPrereqModalOpen(false);
       }
     } catch (err) {
       toast.error(err, { title: "Status Update Error", description: "Failed to update work status.", duration: 3000, isClosable: true });
@@ -1478,10 +1491,12 @@ function AdminManagement() {
     setSelectedTechForBank(tech);
     const kycMatch = findKYCRecord(tech, allKycRecords);
     const bankDetails = kycMatch?.bankDetails || {};
+    const rawAcc = String(bankDetails.accountNumber || "");
+    const isMaskedOrHash = rawAcc.includes("X") || rawAcc.includes("•") || rawAcc.includes("*") || (rawAcc.length === 64 && /^[a-f0-9]{64}$/i.test(rawAcc));
     setBankEditForm({
       accountHolderName: bankDetails.accountHolderName || "",
       bankName: bankDetails.bankName || "",
-      accountNumber: bankDetails.accountNumber || "",
+      accountNumber: isMaskedOrHash ? "" : rawAcc,
       ifscCode: bankDetails.ifscCode || "",
       branchName: bankDetails.branchName || "",
       upiId: bankDetails.upiId || "",
@@ -2135,7 +2150,7 @@ function AdminManagement() {
                   align: "center",
                   minWidth: "150px",
                   cell: (tech) => (
-                    <Flex align="center" justify="center" gap={1.5}>
+                    <Flex align="center" justify="center" gap={1.5} onClick={(e) => e.stopPropagation()}>
                       <StatusBadge
                         colorScheme={tech.trainingCompleted ? "green" : "orange"}
                         label={tech.trainingCompleted ? "Completed" : "Pending"}
@@ -2143,7 +2158,7 @@ function AdminManagement() {
                         cursor="pointer"
                         onClick={() => handleOpenTechnicianDrawer(tech, 0)}
                       />
-                      {!tech.trainingCompleted && (
+                      {!tech.trainingCompleted ? (
                         <Tooltip label="Approve Gate 1 training completion">
                           <IconButton
                             size="xs"
@@ -2154,6 +2169,19 @@ function AdminManagement() {
                             colorScheme="teal"
                             variant="solid"
                             onClick={() => handleToggleTraining(tech, true)}
+                          />
+                        </Tooltip>
+                      ) : (
+                        <Tooltip label="Mark Gate 1 training incomplete">
+                          <IconButton
+                            size="xs"
+                            h="24px"
+                            w="24px"
+                            aria-label="Mark Gate 1 Training Incomplete"
+                            icon={<FaTimes />}
+                            colorScheme="gray"
+                            variant="ghost"
+                            onClick={() => handleToggleTraining(tech, false)}
                           />
                         </Tooltip>
                       )}
@@ -2274,26 +2302,81 @@ function AdminManagement() {
                   key: "workStatus",
                   label: "Work Status",
                   align: "center",
-                  minWidth: "130px",
-                  cell: (tech) => (
-                    <Flex justify="center" align="center">
-                      <StatusBadge
-                        colorScheme={
-                          tech.workStatus === "approved" || tech.status === "Active"
-                            ? "green"
-                            : tech.workStatus === "suspended" || tech.status === "Inactive"
-                            ? "red"
-                            : "yellow"
-                        }
-                        label={tech.workStatus || tech.status || "Pending"}
-                        variant={
-                          tech.workStatus === "approved" || tech.status === "Active"
-                            ? "subtle"
-                            : "solid"
-                        }
-                      />
-                    </Flex>
-                  ),
+                  minWidth: "150px",
+                  cell: (tech) => {
+                    const currentStatus = (tech.workStatus || (tech.status === "Active" ? "approved" : "pending")).toLowerCase();
+                    const badgeColor =
+                      currentStatus === "approved" || tech.status === "Active"
+                        ? "green"
+                        : currentStatus === "suspended"
+                        ? "red"
+                        : "orange";
+                    const displayLabel = currentStatus.charAt(0).toUpperCase() + currentStatus.slice(1);
+
+                    if (!isOwner) {
+                      return (
+                        <Flex justify="center" align="center">
+                          <StatusBadge
+                            colorScheme={badgeColor}
+                            label={displayLabel}
+                            variant={currentStatus === "approved" ? "subtle" : "solid"}
+                          />
+                        </Flex>
+                      );
+                    }
+
+                    return (
+                      <Flex justify="center" align="center" onClick={(e) => e.stopPropagation()}>
+                        <Menu isLazy>
+                          <MenuButton
+                            as={Button}
+                            size="xs"
+                            variant="ghost"
+                            p={1}
+                            h="auto"
+                            borderRadius="full"
+                            _hover={{ bg: "gray.100" }}
+                            title="Update technician field dispatch work status"
+                          >
+                            <HStack spacing={1}>
+                              <StatusBadge
+                                colorScheme={badgeColor}
+                                label={displayLabel}
+                                variant={currentStatus === "approved" ? "subtle" : "solid"}
+                              />
+                              <FaChevronDown fontSize="8px" color="gray" />
+                            </HStack>
+                          </MenuButton>
+                          <MenuList fontSize="xs" minW="165px" zIndex={20} boxShadow="lg" borderRadius="10px">
+                            <MenuItem
+                              icon={<FaCheck color="green" />}
+                              onClick={() => handleUpdateWorkStatus(tech, "approved")}
+                              isDisabled={currentStatus === "approved"}
+                              fontWeight={currentStatus === "approved" ? "bold" : "normal"}
+                            >
+                              Approve (Field Active)
+                            </MenuItem>
+                            <MenuItem
+                              icon={<MdOutlinePending color="orange" />}
+                              onClick={() => handleUpdateWorkStatus(tech, "pending")}
+                              isDisabled={currentStatus === "pending"}
+                              fontWeight={currentStatus === "pending" ? "bold" : "normal"}
+                            >
+                              Set Pending
+                            </MenuItem>
+                            <MenuItem
+                              icon={<FaUserSlash color="red" />}
+                              onClick={() => handleUpdateWorkStatus(tech, "suspended")}
+                              isDisabled={currentStatus === "suspended"}
+                              fontWeight={currentStatus === "suspended" ? "bold" : "normal"}
+                            >
+                              Suspend
+                            </MenuItem>
+                          </MenuList>
+                        </Menu>
+                      </Flex>
+                    );
+                  },
                 },
                 {
                   key: "actions",
@@ -2306,7 +2389,7 @@ function AdminManagement() {
                     const hasActiveBalance = balancePaise > 0 || (Number(tech.reservedBalancePaise) || 0) > 0 || (Number(tech.outstandingDuesPaise) || 0) > 0;
 
                     return (
-                      <HStack spacing={1} justify="flex-end" align="center">
+                      <HStack spacing={1.5} justify="flex-end" align="center" onClick={(e) => e.stopPropagation()}>
                         <Tooltip label="View Full Profile & Governance">
                           <IconButton
                             size="xs"
@@ -2316,24 +2399,14 @@ function AdminManagement() {
                             icon={<FaEye />}
                             variant="outline"
                             colorScheme="teal"
-                            onClick={() => handleOpenTechnicianDrawer(tech, 0)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenTechnicianDrawer(tech, 0);
+                            }}
                           />
                         </Tooltip>
 
-                        <Tooltip label="View Wallet & Financials">
-                          <IconButton
-                            size="xs"
-                            h="28px"
-                            w="28px"
-                            aria-label="View Wallet"
-                            icon={<FaWallet />}
-                            variant="ghost"
-                            colorScheme="purple"
-                            onClick={() => handleOpenTechnicianDrawer(tech, 2)}
-                          />
-                        </Tooltip>
-
-                        <Menu>
+                        <Menu isLazy>
                           <MenuButton
                             as={IconButton}
                             size="xs"
@@ -2342,85 +2415,101 @@ function AdminManagement() {
                             aria-label="More Options"
                             icon={<FaEllipsisV />}
                             variant="ghost"
+                            onClick={(e) => e.stopPropagation()}
                           />
-                          <MenuList fontSize="sm">
-                            <MenuItem
-                              icon={<FaEye color="teal" />}
-                              onClick={() => handleOpenTechnicianDrawer(tech, 0)}
-                            >
-                              View Profile & Governance
-                            </MenuItem>
-                            <MenuItem
-                              icon={<FaWallet color="purple" />}
-                              onClick={() => handleOpenTechnicianDrawer(tech, 2)}
-                            >
-                              View Financials & Payouts
-                            </MenuItem>
-                            {isOwner && (
-                              <>
-                                <MenuItem
-                                  icon={<FaMoneyBillWave color="green" />}
-                                  onClick={() => navigate("/owner/technician-payouts")}
-                                >
-                                  Go to Payouts Console
-                                </MenuItem>
-                                <MenuItem
-                                  icon={tech.payoutBlocked ? <FaUnlock color="green" /> : <FaLock color="orange" />}
-                                  onClick={() => handleTogglePayoutFreeze(tech)}
-                                >
-                                  {tech.payoutBlocked ? "Unfreeze Payouts" : "Freeze Payouts (Hold)"}
-                                </MenuItem>
-                                <Divider />
-                                <MenuItem
-                                  icon={<FaCheck color="green" />}
-                                  onClick={() => handleUpdateWorkStatus(tech, "approved")}
-                                >
-                                  Set Status: Approved
-                                </MenuItem>
-                                <MenuItem
-                                  icon={<MdOutlinePending color="orange" />}
-                                  onClick={() => handleUpdateWorkStatus(tech, "pending")}
-                                >
-                                  Set Status: Pending
-                                </MenuItem>
-                                <MenuItem
-                                  icon={<FaUserSlash color="red" />}
-                                  onClick={() => handleUpdateWorkStatus(tech, "suspended")}
-                                >
-                                  Set Status: Suspended
-                                </MenuItem>
-                                <Divider />
-                                <Tooltip
-                                  isDisabled={!hasActiveBalance}
-                                  label={`Cannot delete: Technician has active wallet balance (₹${(balancePaise / 100).toFixed(2)})`}
-                                >
-                                  <Box>
-                                    <MenuItem
-                                      icon={<FaTrash color="red" />}
-                                      color="red.600"
-                                      isDisabled={hasActiveBalance}
-                                      onClick={() => {
-                                        if (hasActiveBalance) {
-                                          toast({
-                                            title: "Deletion Blocked",
-                                            description: `Cannot delete technician with active wallet balance of ₹${(balancePaise / 100).toFixed(2)}. Settle all funds first.`,
-                                            status: "error",
-                                            duration: 4000,
-                                            isClosable: true,
-                                          });
-                                          return;
-                                        }
-                                        setAdminToDelete(tech);
-                                        setIsDeleteDialogOpen(true);
-                                      }}
-                                    >
-                                      Delete Technician
-                                    </MenuItem>
-                                  </Box>
-                                </Tooltip>
-                              </>
-                            )}
-                          </MenuList>
+                          <Portal>
+                            <MenuList fontSize="sm" zIndex={1400} boxShadow="lg" borderRadius="10px">
+                              <MenuItem
+                                icon={<FaEye color="teal" />}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenTechnicianDrawer(tech, 0);
+                                }}
+                              >
+                                View Profile & Governance
+                              </MenuItem>
+                              {isOwner && (
+                                <>
+                                  <MenuItem
+                                    icon={<FaMoneyBillWave color="green" />}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      navigate("/owner/technician-payouts");
+                                    }}
+                                  >
+                                    Go to Payouts Console
+                                  </MenuItem>
+                                  <MenuItem
+                                    icon={tech.payoutBlocked ? <FaUnlock color="green" /> : <FaLock color="orange" />}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleTogglePayoutFreeze(tech);
+                                    }}
+                                  >
+                                    {tech.payoutBlocked ? "Unfreeze Payouts" : "Freeze Payouts (Hold)"}
+                                  </MenuItem>
+                                  <Divider />
+                                  <MenuItem
+                                    icon={<FaCheck color="green" />}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleUpdateWorkStatus(tech, "approved");
+                                    }}
+                                  >
+                                    Set Status: Approved
+                                  </MenuItem>
+                                  <MenuItem
+                                    icon={<MdOutlinePending color="orange" />}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleUpdateWorkStatus(tech, "pending");
+                                    }}
+                                  >
+                                    Set Status: Pending
+                                  </MenuItem>
+                                  <MenuItem
+                                    icon={<FaUserSlash color="red" />}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleUpdateWorkStatus(tech, "suspended");
+                                    }}
+                                  >
+                                    Set Status: Suspended
+                                  </MenuItem>
+                                  <Divider />
+                                  <Tooltip
+                                    isDisabled={!hasActiveBalance}
+                                    label={`Cannot delete: Technician has active wallet balance (₹${(balancePaise / 100).toFixed(2)})`}
+                                  >
+                                    <Box>
+                                      <MenuItem
+                                        icon={<FaTrash color="red" />}
+                                        color="red.600"
+                                        isDisabled={hasActiveBalance}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (hasActiveBalance) {
+                                            toast({
+                                              title: "Deletion Blocked",
+                                              description: `Cannot delete technician with active wallet balance of ₹${(balancePaise / 100).toFixed(2)}. Settle all funds first.`,
+                                              status: "error",
+                                              duration: 4000,
+                                              isClosable: true,
+                                            });
+                                            return;
+                                          }
+                                          setAdminToDelete(tech);
+                                          setIsDeleteDialogOpen(true);
+                                        }}
+                                      >
+                                        Delete Technician
+                                      </MenuItem>
+                                    </Box>
+                                  </Tooltip>
+                                </>
+                              )}
+                            </MenuList>
+                          </Portal>
                         </Menu>
                       </HStack>
                     );
@@ -2575,12 +2664,12 @@ function AdminManagement() {
         technicianImage={workStatusPrereqTech ? getTechnicianImage(workStatusPrereqTech, allKycRecords) : undefined}
         technicianSpecialization={workStatusPrereqTech ? getTechnicianSpecialization(workStatusPrereqTech) : undefined}
         evaluation={workStatusPrereqEvaluation}
-        onCompleteTraining={workStatusPrereqTech ? () => handleToggleTraining(workStatusPrereqTech) : undefined}
+        onCompleteTraining={workStatusPrereqTech ? () => handleToggleTraining(workStatusPrereqTech, true) : undefined}
         onOpenDrawerTab={(tabKey) => {
           setIsWorkStatusPrereqModalOpen(false);
           if (workStatusPrereqTech) {
-            setSelectedTechnician(workStatusPrereqTech);
-            setIsDetailsModalOpen(true);
+            const tabIdx = tabKey === "kyc" ? 1 : tabKey === "bank" ? 2 : tabKey === "coverage" ? 3 : 0;
+            handleOpenTechnicianDrawer(workStatusPrereqTech, tabIdx);
           }
         }}
         onApproveWorkStatus={workStatusPrereqTech ? () => handleUpdateWorkStatus(workStatusPrereqTech, "approved") : undefined}

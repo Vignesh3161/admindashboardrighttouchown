@@ -14,9 +14,9 @@ import {
   Switch,
   Badge,
   Icon,
-  useToast,
   Grid,
 } from "@chakra-ui/react";
+import { useAppToast } from "components/feedback";
 import {
   MdApartment,
   MdArrowBack,
@@ -46,7 +46,7 @@ export default function CreateDistrictPage({ isEditing: isEditingProp }) {
   const navigate = useNavigate();
   const { id: routeId } = useParams();
   const [searchParams] = useSearchParams();
-  const toast = useToast();
+  const toast = useAppToast();
 
   const isEditing = Boolean(isEditingProp || routeId);
   const districtId = routeId || searchParams.get("id");

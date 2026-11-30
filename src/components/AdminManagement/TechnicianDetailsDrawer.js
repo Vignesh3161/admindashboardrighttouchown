@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import {
   Drawer,
   DrawerOverlay,
@@ -36,6 +36,8 @@ import {
   Textarea,
   Icon,
   Spinner,
+  Alert,
+  AlertIcon,
 } from "@chakra-ui/react";
 import {
   FaUserGraduate,
@@ -52,6 +54,7 @@ import {
   FaUserTie,
   FaCheckCircle,
   FaTimesCircle,
+  FaTimes,
   FaClock,
   FaTools,
   FaWrench,
@@ -111,6 +114,7 @@ export default function TechnicianDetailsDrawer({
 
   const [copiedId, setCopiedId] = useState(false);
   const [copiedUpi, setCopiedUpi] = useState(false);
+  const [copiedAccount, setCopiedAccount] = useState(false);
   const [activeTab, setActiveTab] = useState(initialTab || 0);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -124,6 +128,7 @@ export default function TechnicianDetailsDrawer({
 
   const [walletOverview, setWalletOverview] = useState(null);
   const [walletLoading, setWalletLoading] = useState(false);
+  const [walletError, setWalletError] = useState(null);
   const [freezeLoading, setFreezeLoading] = useState(false);
 
   useEffect(() => {
@@ -132,30 +137,34 @@ export default function TechnicianDetailsDrawer({
     }
   }, [isOpen, initialTab]);
 
+  const loadWallet = useCallback(async () => {
+    if (!selectedTechnician?._id) return;
+    try {
+      setWalletLoading(true);
+      setWalletError(null);
+      const { data, error } = await getTechnicianWalletOverview(
+        selectedTechnician._id
+      );
+      if (error) {
+        setWalletError(error);
+      } else if (data) {
+        setWalletOverview(data?.result || data);
+      }
+    } catch (err) {
+      setWalletError(err);
+    } finally {
+      setWalletLoading(false);
+    }
+  }, [selectedTechnician?._id]);
+
   useEffect(() => {
     if (!isOpen || !selectedTechnician?._id) {
       setWalletOverview(null);
+      setWalletError(null);
       return;
     }
-    let isMounted = true;
-    const loadWallet = async () => {
-      try {
-        setWalletLoading(true);
-        const { data, error } = await getTechnicianWalletOverview(selectedTechnician._id);
-        if (!error && data && isMounted) {
-          setWalletOverview(data?.result || data);
-        }
-      } catch {
-        // Soft fail
-      } finally {
-        if (isMounted) setWalletLoading(false);
-      }
-    };
     loadWallet();
-    return () => {
-      isMounted = false;
-    };
-  }, [isOpen, selectedTechnician?._id]);
+  }, [isOpen, selectedTechnician?._id, loadWallet]);
 
   const handleToggleFreezeDrawer = async () => {
     if (!isOwner || !selectedTechnician?._id) return;
@@ -287,11 +296,13 @@ export default function TechnicianDetailsDrawer({
   const syncBankForm = () => {
     if (!selectedTechnician) return;
     const kycMatch = findKYCRecord ? findKYCRecord(selectedTechnician, allKycRecords) : null;
-    const b = kycMatch?.bankDetails || selectedTechnician.bankDetails || selectedTechnician.profile?.bankDetails || selectedTechnician.bankAccount || {};
+    const b = activeKycRec?.bankDetails || kycMatch?.bankDetails || selectedTechnician.bankDetails || selectedTechnician.profile?.bankDetails || selectedTechnician.bankAccount || {};
+    const rawAcc = String(b.accountNumber || "");
+    const isMaskedOrHash = rawAcc.includes("X") || rawAcc.includes("•") || rawAcc.includes("*") || (rawAcc.length === 64 && /^[a-f0-9]{64}$/i.test(rawAcc));
     setBankEditForm({
       accountHolderName: b.accountHolderName || "",
       bankName: b.bankName || "",
-      accountNumber: b.accountNumber || "",
+      accountNumber: isMaskedOrHash ? "" : rawAcc,
       ifscCode: b.ifscCode || "",
       branchName: b.branchName || "",
       upiId: b.upiId || "",
@@ -307,6 +318,9 @@ export default function TechnicianDetailsDrawer({
     } else if (type === "upi") {
       setCopiedUpi(true);
       setTimeout(() => setCopiedUpi(false), 2000);
+    } else if (type === "account") {
+      setCopiedAccount(true);
+      setTimeout(() => setCopiedAccount(false), 2000);
     }
   };
 
@@ -387,8 +401,8 @@ export default function TechnicianDetailsDrawer({
   if (!isOpen || !selectedTechnician) return null;
 
   // --- Inline Gate 1 Training Handler ---
-  const handleToggleTrainingAction = async () => {
-    const nextStatus = !selectedTechnician.trainingCompleted;
+  const handleToggleTrainingAction = async (targetStatus) => {
+    const nextStatus = typeof targetStatus === "boolean" ? targetStatus : !selectedTechnician.trainingCompleted;
     try {
       setActionLoading(true);
       await dispatch(setTrainingStatus({ id: selectedTechnician._id, completed: nextStatus })).unwrap();
@@ -399,8 +413,20 @@ export default function TechnicianDetailsDrawer({
         duration: 3000,
         isClosable: true,
       });
+      const updated = { ...selectedTechnician, trainingCompleted: nextStatus };
       if (setSelectedTechnician) {
-        setSelectedTechnician((prev) => ({ ...prev, trainingCompleted: nextStatus }));
+        setSelectedTechnician(updated);
+      }
+      if (isPrereqModalOpen) {
+        const updatedEval = evaluateWorkStatusEligibility(
+          updated,
+          allKycRecords,
+          masterDistricts,
+          isTechnicianKYCVerified,
+          isTechnicianBankVerified,
+          getTechnicianApprovedDistricts
+        );
+        setPrereqEvaluation(updatedEval);
       }
       onDataChanged?.();
     } catch (err) {
@@ -446,17 +472,19 @@ export default function TechnicianDetailsDrawer({
         id: selectedTechnician._id,
         workStatus: newStatus,
         status: newStatus === "approved" ? "Active" : "Inactive",
-        trainingCompleted: selectedTechnician.trainingCompleted ?? true,
       })).unwrap();
       toast({
         title: "Work Status Updated",
-        description: `Technician status set to ${newStatus}.`,
+        description: `Technician work status set to ${newStatus}.`,
         status: "success",
         duration: 3000,
         isClosable: true,
       });
       if (setSelectedTechnician) {
         setSelectedTechnician((prev) => ({ ...prev, workStatus: newStatus, status: newStatus === "approved" ? "Active" : "Inactive" }));
+      }
+      if (isPrereqModalOpen) {
+        setIsPrereqModalOpen(false);
       }
       onDataChanged?.();
     } catch (err) {
@@ -1086,80 +1114,129 @@ export default function TechnicianDetailsDrawer({
                 {/* ==================== TAB 1: SKILLS & OPERATIONS ==================== */}
                 <TabPanel px={0} pt={3}>
                   <VStack spacing={3.5} align="stretch">
-                    {/* Gate 1 & Work Status Inline Quick Action Bar */}
-                    <Box p={3.5} borderRadius="10px" bg="teal.50" border="1px solid" borderColor="teal.100">
-                      <Flex justify="space-between" align="center" flexWrap="wrap" gap={2}>
-                        <Box>
-                          <Text fontSize="xs" fontWeight="bold" color="teal.800" textTransform="uppercase">
-                            ⚡ Gate 1 & Work Status Controls
-                          </Text>
-                          <Text fontSize="2xs" color="gray.600">
-                            Immediate training approval and technician field dispatch status.
-                          </Text>
-                        </Box>
+                    {/* Independent Gate 1 Training & Work Status Control Cards */}
+                    <SimpleGrid columns={{ base: 1, md: 2 }} spacing={3}>
+                      {/* Card 1: Gate 1 Training */}
+                      <Box
+                        p={3.5}
+                        borderRadius="12px"
+                        bg={selectedTechnician.trainingCompleted ? "green.50" : "orange.50"}
+                        border="1px solid"
+                        borderColor={selectedTechnician.trainingCompleted ? "green.200" : "orange.200"}
+                      >
+                        <Flex justify="space-between" align="center" mb={1.5}>
+                          <HStack spacing={1.5}>
+                            <FaUserGraduate color={selectedTechnician.trainingCompleted ? "#16a34a" : "#ea580c"} />
+                            <Text fontSize="xs" fontWeight="bold" color="gray.800" textTransform="uppercase">
+                              Gate 1: Training Status
+                            </Text>
+                          </HStack>
+                          <Badge
+                            colorScheme={selectedTechnician.trainingCompleted ? "green" : "orange"}
+                            fontSize="2xs"
+                            px={2}
+                            py={0.5}
+                            borderRadius="full"
+                            fontWeight="bold"
+                          >
+                            {selectedTechnician.trainingCompleted ? "Completed" : "Pending"}
+                          </Badge>
+                        </Flex>
+                        <Text fontSize="2xs" color="gray.600" mb={3}>
+                          Verifies technical service orientation & skill readiness (prerequisite for dispatch approval).
+                        </Text>
+                        <Flex justify="flex-end">
+                          <Button
+                            size="xs"
+                            colorScheme={selectedTechnician.trainingCompleted ? "gray" : "teal"}
+                            variant={selectedTechnician.trainingCompleted ? "outline" : "solid"}
+                            leftIcon={selectedTechnician.trainingCompleted ? <FaTimes /> : <FaCheck />}
+                            onClick={() => handleToggleTrainingAction(!selectedTechnician.trainingCompleted)}
+                            isLoading={actionLoading}
+                          >
+                            {selectedTechnician.trainingCompleted ? "Mark Incomplete" : "Approve Training"}
+                          </Button>
+                        </Flex>
+                      </Box>
 
-                        <HStack spacing={2} flexWrap="wrap">
-                          {!selectedTechnician.trainingCompleted && (
-                            <Button
-                              size="sm"
-                              colorScheme="teal"
-                              variant="solid"
-                              leftIcon={<FaUserGraduate />}
-                              onClick={handleToggleTrainingAction}
-                              isLoading={actionLoading}
-                            >
-                              Approve Gate 1 Training
-                            </Button>
-                          )}
-
-                          {isOwner && (
+                      {/* Card 2: Work Status & Field Dispatch */}
+                      <Box
+                        p={3.5}
+                        borderRadius="12px"
+                        bg="teal.50"
+                        border="1px solid"
+                        borderColor="teal.100"
+                      >
+                        <Flex justify="space-between" align="center" mb={1.5}>
+                          <HStack spacing={1.5}>
+                            <Box
+                              w="8px"
+                              h="8px"
+                              borderRadius="full"
+                              bg={
+                                workStatus === "approved"
+                                  ? "green.500"
+                                  : workStatus === "suspended"
+                                  ? "red.500"
+                                  : "orange.400"
+                              }
+                            />
+                            <Text fontSize="xs" fontWeight="bold" color="teal.900" textTransform="uppercase">
+                              Work Status (Field Dispatch)
+                            </Text>
+                          </HStack>
+                          <Badge
+                            colorScheme={
+                              workStatus === "approved"
+                                ? "green"
+                                : workStatus === "suspended"
+                                ? "red"
+                                : "orange"
+                            }
+                            fontSize="2xs"
+                            px={2}
+                            py={0.5}
+                            borderRadius="full"
+                            fontWeight="bold"
+                          >
+                            {workStatus ? workStatus.charAt(0).toUpperCase() + workStatus.slice(1) : "Pending"}
+                          </Badge>
+                        </Flex>
+                        <Text fontSize="2xs" color="gray.600" mb={3}>
+                          Authorizes technician to accept bookings. Approval requires all 4 gates complete.
+                        </Text>
+                        <Flex justify="flex-end">
+                          {isOwner ? (
                             <Menu>
                               <MenuButton
                                 as={Button}
-                                size="sm"
+                                size="xs"
                                 bg="white"
-                                border="1.5px solid"
+                                border="1px solid"
                                 borderColor="teal.500"
                                 color="teal.800"
                                 fontWeight="bold"
-                                px={3.5}
-                                py={2}
-                                boxShadow="sm"
+                                px={3}
+                                boxShadow="xs"
                                 _hover={{
                                   bg: "teal.600",
                                   color: "white",
                                   borderColor: "teal.600",
-                                  boxShadow: "md",
-                                  transform: "translateY(-1px)",
                                 }}
                                 _active={{
                                   bg: "teal.700",
                                   color: "white",
                                 }}
-                                leftIcon={
-                                  <Box
-                                    w="8px"
-                                    h="8px"
-                                    borderRadius="full"
-                                    bg={
-                                      workStatus === "approved"
-                                        ? "green.500"
-                                        : workStatus === "suspended"
-                                        ? "red.500"
-                                        : "orange.400"
-                                    }
-                                    display="inline-block"
-                                  />
-                                }
-                                rightIcon={<FaChevronDown fontSize="10px" />}
+                                rightIcon={<FaChevronDown fontSize="9px" />}
                               >
-                                Change Status: {workStatus}
+                                Change Work Status
                               </MenuButton>
                               <MenuList fontSize="xs" zIndex={20} boxShadow="lg" borderRadius="10px">
                                 <MenuItem
                                   icon={<FaCheck color="green" />}
                                   onClick={() => handleSetWorkStatusAction("approved")}
                                   fontWeight={workStatus === "approved" ? "bold" : "normal"}
+                                  isDisabled={workStatus === "approved"}
                                 >
                                   Approve Work Status
                                 </MenuItem>
@@ -1167,6 +1244,7 @@ export default function TechnicianDetailsDrawer({
                                   icon={<MdOutlinePending color="orange" />}
                                   onClick={() => handleSetWorkStatusAction("pending")}
                                   fontWeight={workStatus === "pending" ? "bold" : "normal"}
+                                  isDisabled={workStatus === "pending"}
                                 >
                                   Set Pending Status
                                 </MenuItem>
@@ -1174,15 +1252,20 @@ export default function TechnicianDetailsDrawer({
                                   icon={<FaUserSlash color="red" />}
                                   onClick={() => handleSetWorkStatusAction("suspended")}
                                   fontWeight={workStatus === "suspended" ? "bold" : "normal"}
+                                  isDisabled={workStatus === "suspended"}
                                 >
                                   Suspend Technician
                                 </MenuItem>
                               </MenuList>
                             </Menu>
+                          ) : (
+                            <Text fontSize="2xs" color="gray.500" fontStyle="italic">
+                              Owner authorization required
+                            </Text>
                           )}
-                        </HStack>
-                      </Flex>
-                    </Box>
+                        </Flex>
+                      </Box>
+                    </SimpleGrid>
 
                     <SimpleGrid columns={{ base: 1, md: 2 }} spacing={3}>
                       {/* Professional Metrics Card */}
@@ -1814,6 +1897,19 @@ export default function TechnicianDetailsDrawer({
                       </HStack>
                     </Flex>
 
+                    {/* Realtime Wallet Error Alert */}
+                    {walletError && (
+                      <Alert status="warning" size="xs" borderRadius="8px" mb={3} p={2}>
+                        <AlertIcon boxSize="12px" />
+                        <Box flex="1" fontSize="2xs">
+                          Could not refresh live wallet balance. Showing cached profile balances.
+                        </Box>
+                        <Button size="2xs" variant="ghost" colorScheme="orange" onClick={loadWallet}>
+                          Retry
+                        </Button>
+                      </Alert>
+                    )}
+
                     {/* 4-Stat Metric Grid */}
                     <SimpleGrid columns={{ base: 2, sm: 4 }} spacing={3} mb={3}>
                       <Box p={3} bg="teal.50" borderRadius="10px" border="1px solid" borderColor="teal.100">
@@ -1824,10 +1920,15 @@ export default function TechnicianDetailsDrawer({
                           {walletLoading ? (
                             <Spinner size="xs" />
                           ) : (
-                            `₹${Number(
-                              walletOverview?.balances?.availableBalance != null
-                                ? walletOverview.balances.availableBalance
-                                : (((Number(selectedTechnician?.availableBalancePaise) || ((Number(selectedTechnician?.walletBalance) || 0) * 100)) / 100) || 0)
+                            `₹${(
+                              Number(
+                                walletOverview?.wallet?.availableBalancePaise ??
+                                (walletOverview?.balances?.availableBalance != null
+                                  ? walletOverview.balances.availableBalance * 100
+                                  : selectedTechnician?.availableBalancePaise != null
+                                  ? Number(selectedTechnician.availableBalancePaise)
+                                  : (Number(selectedTechnician?.walletBalance) || 0) * 100)
+                              ) / 100
                             ).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
                           )}
                         </Text>
@@ -1842,7 +1943,13 @@ export default function TechnicianDetailsDrawer({
                           {walletLoading ? (
                             <Spinner size="xs" />
                           ) : (
-                            `₹${((Number(walletOverview?.balances?.reservedBalancePaise || selectedTechnician?.reservedBalancePaise || 0)) / 100).toFixed(2)}`
+                            `₹${((Number(
+                              walletOverview?.wallet?.inTransitPaise ??
+                              walletOverview?.wallet?.reservedBalancePaise ??
+                              walletOverview?.balances?.reservedBalancePaise ??
+                              selectedTechnician?.reservedBalancePaise ??
+                              0
+                            )) / 100).toFixed(2)}`
                           )}
                         </Text>
                         <Text fontSize="3xs" color="blue.700" mt={0.5}>Pending Requests</Text>
@@ -1856,7 +1963,12 @@ export default function TechnicianDetailsDrawer({
                           {walletLoading ? (
                             <Spinner size="xs" />
                           ) : (
-                            `₹${((Number(walletOverview?.balances?.reserveBalancePaise || selectedTechnician?.reserveBalancePaise || 0)) / 100).toFixed(2)}`
+                            `₹${((Number(
+                              walletOverview?.wallet?.reserveBalancePaise ??
+                              walletOverview?.balances?.reserveBalancePaise ??
+                              selectedTechnician?.reserveBalancePaise ??
+                              0
+                            )) / 100).toFixed(2)}`
                           )}
                         </Text>
                         <Text fontSize="3xs" color="purple.700" mt={0.5}>Quality Guarantee</Text>
@@ -1870,7 +1982,12 @@ export default function TechnicianDetailsDrawer({
                           {walletLoading ? (
                             <Spinner size="xs" />
                           ) : (
-                            `₹${((Number(walletOverview?.balances?.outstandingDuesPaise || selectedTechnician?.outstandingDuesPaise || 0)) / 100).toFixed(2)}`
+                            `₹${((Number(
+                              walletOverview?.wallet?.outstandingDuesPaise ??
+                              walletOverview?.balances?.outstandingDuesPaise ??
+                              selectedTechnician?.outstandingDuesPaise ??
+                              0
+                            )) / 100).toFixed(2)}`
                           )}
                         </Text>
                         <Text fontSize="3xs" color="orange.700" mt={0.5}>Clawbacks / Penalties</Text>
@@ -1878,7 +1995,12 @@ export default function TechnicianDetailsDrawer({
                     </SimpleGrid>
 
                     {/* Dues Origin Explanation if dues exist */}
-                    {Number(walletOverview?.balances?.outstandingDuesPaise || selectedTechnician?.outstandingDuesPaise || 0) > 0 && (
+                    {Number(
+                      walletOverview?.wallet?.outstandingDuesPaise ??
+                      walletOverview?.balances?.outstandingDuesPaise ??
+                      selectedTechnician?.outstandingDuesPaise ??
+                      0
+                    ) > 0 && (
                       <Box p={2.5} mb={3} bg="orange.50" borderRadius="8px" border="1px solid" borderColor="orange.200">
                         <Text fontSize="2xs" fontWeight="bold" color="orange.900">
                           Origin of Outstanding Dues:
@@ -1890,7 +2012,9 @@ export default function TechnicianDetailsDrawer({
                     )}
 
                     {/* Payout Freeze Alert Banner if Frozen */}
-                    {walletOverview?.payoutStatus?.payoutBlocked && (
+                    {(walletOverview?.eligibility?.payoutBlocked ??
+                      walletOverview?.payoutStatus?.payoutBlocked ??
+                      selectedTechnician?.payoutBlocked) && (
                       <Box p={2.5} mb={3} bg="red.50" borderRadius="8px" border="1px solid" borderColor="red.200">
                         <Flex align="center" gap={2}>
                           <Icon as={FaLock} color="red.600" boxSize="14px" />
@@ -1898,9 +2022,13 @@ export default function TechnicianDetailsDrawer({
                             Payouts are currently frozen for this technician.
                           </Text>
                         </Flex>
-                        {walletOverview?.payoutStatus?.payoutBlockedReason && (
+                        {(walletOverview?.eligibility?.payoutBlockedReason ??
+                          walletOverview?.payoutStatus?.payoutBlockedReason ??
+                          selectedTechnician?.payoutBlockedReason) && (
                           <Text fontSize="2xs" color="red.700" mt={0.5} pl={5}>
-                            Reason: {walletOverview.payoutStatus.payoutBlockedReason}
+                            Reason: {walletOverview?.eligibility?.payoutBlockedReason ??
+                              walletOverview?.payoutStatus?.payoutBlockedReason ??
+                              selectedTechnician?.payoutBlockedReason}
                           </Text>
                         )}
                       </Box>
@@ -1971,15 +2099,27 @@ export default function TechnicianDetailsDrawer({
                         </Text>
                       </Box>
 
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        colorScheme="teal"
-                        leftIcon={<FaEdit />}
-                        onClick={() => setIsEditingBank(!isEditingBank)}
-                      >
-                        {isEditingBank ? "Cancel Edit" : "Edit Bank Details"}
-                      </Button>
+                      <HStack spacing={2}>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          leftIcon={isUnmaskedPII ? <FaLock /> : <FaUnlock />}
+                          colorScheme={isUnmaskedPII ? "purple" : "gray"}
+                          onClick={handleToggleUnmaskedPII}
+                          isLoading={kycLoading}
+                        >
+                          {isUnmaskedPII ? "Mask Details" : "Unmask Bank Details"}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          colorScheme="teal"
+                          leftIcon={<FaEdit />}
+                          onClick={() => setIsEditingBank(!isEditingBank)}
+                        >
+                          {isEditingBank ? "Cancel Edit" : "Edit Bank Details"}
+                        </Button>
+                      </HStack>
                     </Flex>
 
                     {/* Inline Edit Form for Bank Details */}
@@ -2068,13 +2208,43 @@ export default function TechnicianDetailsDrawer({
                           </Box>
 
                           <Box p={3} bg="gray.50" borderRadius="8px" border="1px solid" borderColor="gray.100">
-                            <Text color="gray.500" fontWeight="medium">Account Number</Text>
+                            <Flex justify="space-between" align="center">
+                              <Text color="gray.500" fontWeight="medium">Account Number</Text>
+                              {bankDetails.accountNumber && (
+                                <Tooltip label={copiedAccount ? "Copied!" : "Copy Account"} hasArrow>
+                                  <IconButton
+                                    size="2xs"
+                                    icon={copiedAccount ? <FaCheck size="9px" color="#16a34a" /> : <FaCopy size="9px" />}
+                                    variant="ghost"
+                                    colorScheme={copiedAccount ? "green" : "gray"}
+                                    onClick={() => {
+                                      const raw = String(bankDetails.accountNumber || "");
+                                      const clean = raw.replace(/\s/g, "");
+                                      handleCopy(isUnmaskedPII ? clean : clean.slice(-4), "account");
+                                    }}
+                                    aria-label="Copy Account Number"
+                                  />
+                                </Tooltip>
+                              )}
+                            </Flex>
                             <Text fontWeight="bold" fontFamily="monospace" color="gray.800" mt={0.5}>
-                              {bankDetails.accountNumber ? (
-                                isUnmaskedPII
-                                  ? bankDetails.accountNumber
-                                  : `••••••••${String(bankDetails.accountNumber).slice(-4)}`
-                              ) : "N/A"}
+                              {(() => {
+                                const raw = String(bankDetails.accountNumber || "");
+                                if (!raw) return "N/A";
+                                const isHash = raw.length === 64 && /^[a-f0-9]{64}$/i.test(raw);
+                                if (isHash) {
+                                  return isUnmaskedPII ? (
+                                    <Badge colorScheme="red" fontSize="3xs">Plaintext Required (Re-enter)</Badge>
+                                  ) : (
+                                    `•••• •••• ${raw.slice(-4)}`
+                                  );
+                                }
+                                if (isUnmaskedPII) {
+                                  const clean = raw.replace(/\D/g, "");
+                                  return clean.length >= 8 ? clean.replace(/(\d{4})/g, "$1 ").trim() : raw;
+                                }
+                                return `•••• •••• ${raw.slice(-4)}`;
+                              })()}
                             </Text>
                           </Box>
 
@@ -2220,10 +2390,10 @@ export default function TechnicianDetailsDrawer({
       technicianImage={techImage}
       technicianSpecialization={techSpecialization}
       evaluation={prereqEvaluation}
-      onCompleteTraining={handleToggleTrainingAction}
+      onCompleteTraining={() => handleToggleTrainingAction(true)}
       onOpenDrawerTab={(tabKey) => {
         setIsPrereqModalOpen(false);
-        setActiveTab(tabKey === "kyc" ? 1 : tabKey === "bank" ? 2 : 0);
+        setActiveTab(tabKey === "kyc" ? 1 : tabKey === "bank" ? 2 : tabKey === "coverage" ? 3 : 0);
       }}
       onApproveWorkStatus={() => handleSetWorkStatusAction("approved")}
     />

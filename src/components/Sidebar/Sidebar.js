@@ -1,16 +1,14 @@
-import React from "react";
+import React, { useMemo } from "react";
 import PropTypes from "prop-types";
 import {
   Box,
   Flex,
   VStack,
-  HStack,
   Text,
   Image,
   Icon,
   Tooltip,
   IconButton,
-  Badge,
   Drawer,
   DrawerOverlay,
   DrawerContent,
@@ -18,10 +16,9 @@ import {
   DrawerBody,
   useColorModeValue,
 } from "@chakra-ui/react";
-import { NavLink, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import {
   MdChevronLeft,
-  MdChevronRight,
   MdDashboard,
   MdInventory2,
   MdHomeRepairService,
@@ -36,7 +33,12 @@ import {
   MdCardGiftcard,
 } from "react-icons/md";
 import FlareLogo from "assets/img/Right_Touch.png";
+import { canAccessPath } from "config/accessPolicy";
 import { useAdminNotificationCounts } from "hooks/useAdminNotificationCounts";
+import { useAppSelector } from "store/hooks";
+import { selectRole } from "store/slices/authSlice";
+import SidebarItem from "./SidebarItem";
+import "./Sidebar.css";
 
 const SIDEBAR_GROUPS = [
   {
@@ -77,6 +79,15 @@ const SIDEBAR_GROUPS = [
 export default function Sidebar({ isCollapsed = false, onToggleCollapse }) {
   const location = useLocation();
   const { counts } = useAdminNotificationCounts();
+  const role = useAppSelector(selectRole);
+  const visibleGroups = useMemo(
+    () =>
+      SIDEBAR_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => canAccessPath(role, item.path)),
+      })).filter((group) => group.items.length > 0),
+    [role]
+  );
 
   const bg = useColorModeValue("white", "gray.900");
   const borderColor = useColorModeValue("#E2E8F0", "gray.800");
@@ -121,101 +132,12 @@ export default function Sidebar({ isCollapsed = false, onToggleCollapse }) {
           const badgeCount = item.badgeKey ? counts[item.badgeKey] || 0 : 0;
 
           const content = (
-            <Flex
-              as={NavLink}
-              to={item.path}
-              align="center"
-              justify={isCollapsed ? "center" : "flex-start"}
-              px={isCollapsed ? 2 : 3}
-              py={2}
-              borderRadius="12px"
-              bg={isActive ? "linear-gradient(135deg, #028A86 0%, #007A78 100%)" : "transparent"}
-              color={isActive ? "white" : "gray.700"}
-              boxShadow={isActive ? "0 4px 14px rgba(0, 128, 128, 0.28)" : "none"}
-              transition="all 0.18s ease"
-              position="relative"
-              _hover={
-                isActive
-                  ? { bg: "linear-gradient(135deg, #008080 0%, #006666 100%)" }
-                  : { bg: "teal.50", color: "#008080" }
-              }
-            >
-              {/* Icon Container with active white container or inactive soft teal background */}
-              <Flex
-                boxSize="28px"
-                borderRadius="8px"
-                bg={isActive ? "whiteAlpha.250" : "teal.50"}
-                color={isActive ? "white" : "#008080"}
-                align="center"
-                justify="center"
-                flexShrink={0}
-                transition="all 0.18s ease"
-                position="relative"
-              >
-                <Icon as={item.icon} boxSize={4} />
-
-                {/* Collapsed Mode Notification Pip */}
-                {isCollapsed && badgeCount > 0 && (
-                  <Box
-                    position="absolute"
-                    top="-2px"
-                    right="-2px"
-                    boxSize="8px"
-                    borderRadius="full"
-                    bg="#EF4444"
-                    border="1.5px solid"
-                    borderColor={isActive ? "#007A78" : "white"}
-                  />
-                )}
-              </Flex>
-
-              {/* Animated Label Text Container */}
-              <Box
-                flex="1"
-                ml={3}
-                minW="150px"
-                maxW="180px"
-                opacity={isCollapsed ? 0 : 1}
-                transform={isCollapsed ? "translateX(-10px)" : "translateX(0)"}
-                overflow="hidden"
-                whiteSpace="nowrap"
-                pointerEvents={isCollapsed ? "none" : "auto"}
-                transition="opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)"
-                willChange="opacity, transform"
-              >
-                <Text
-                  noOfLines={1}
-                  fontSize="13px"
-                  fontWeight={isActive ? "700" : "600"}
-                >
-                  {item.name}
-                </Text>
-              </Box>
-
-              {/* Expanded Mode Badge */}
-              <Box
-                maxW="60px"
-                opacity={isCollapsed ? 0 : 1}
-                transform={isCollapsed ? "translateX(-6px)" : "translateX(0)"}
-                overflow="hidden"
-                transition="opacity 0.2s ease, transform 0.24s ease"
-                pointerEvents={isCollapsed ? "none" : "auto"}
-                willChange="opacity, transform"
-              >
-                {badgeCount > 0 && (
-                  <Badge
-                    bg={isActive ? "whiteAlpha.300" : "teal.500"}
-                    color="white"
-                    borderRadius="full"
-                    px={1.5}
-                    fontSize="2xs"
-                    fontWeight="700"
-                  >
-                    {badgeCount}
-                  </Badge>
-                )}
-              </Box>
-            </Flex>
+            <SidebarItem
+              item={item}
+              isActive={isActive}
+              isCollapsed={isCollapsed}
+              badgeCount={badgeCount}
+            />
           );
 
           if (isCollapsed) {
@@ -425,7 +347,7 @@ export default function Sidebar({ isCollapsed = false, onToggleCollapse }) {
         py={3.5}
         css={{
           scrollbarWidth: "thin",
-          scrollbarColor: "#FE2934 #F1F5F9",
+          scrollbarColor: "#0D9488 #F1F5F9",
           scrollbarGutter: "stable",
           "&::-webkit-scrollbar": {
             width: "7px",
@@ -436,21 +358,21 @@ export default function Sidebar({ isCollapsed = false, onToggleCollapse }) {
             margin: "4px 0",
           },
           "&::-webkit-scrollbar-thumb": {
-            background: "linear-gradient(180deg, #FE2934 0%, #FF5252 60%, rgba(254, 41, 52, 0.25) 100%)",
+            background: "linear-gradient(180deg, #0D9488 0%, #14B8A6 60%, rgba(13, 148, 136, 0.25) 100%)",
             borderRadius: "9999px",
             border: "2px solid transparent",
             backgroundClip: "content-box",
             transition: "all 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
           },
           "&::-webkit-scrollbar-thumb:hover": {
-            background: "linear-gradient(180deg, #E02424 0%, #FE2934 70%, rgba(224, 36, 36, 0.45) 100%)",
+            background: "linear-gradient(180deg, #0F766E 0%, #0D9488 70%, rgba(15, 118, 110, 0.45) 100%)",
             border: "2px solid transparent",
             backgroundClip: "content-box",
-            boxShadow: "0 0 8px rgba(254, 41, 52, 0.45)",
+            boxShadow: "0 0 8px rgba(13, 148, 136, 0.45)",
           },
         }}
       >
-        {SIDEBAR_GROUPS.map(renderNavGroup)}
+        {visibleGroups.map(renderNavGroup)}
       </Box>
 
       {/* Footer Muted Credit Line */}
@@ -488,6 +410,15 @@ Sidebar.propTypes = {
 export function SidebarResponsive({ isOpen, onClose }) {
   const location = useLocation();
   const { counts } = useAdminNotificationCounts();
+  const role = useAppSelector(selectRole);
+  const visibleGroups = useMemo(
+    () =>
+      SIDEBAR_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => canAccessPath(role, item.path)),
+      })).filter((group) => group.items.length > 0),
+    [role]
+  );
   const bg = useColorModeValue("white", "gray.900");
   const borderColor = useColorModeValue("#E2E8F0", "gray.800");
 
@@ -515,7 +446,7 @@ export function SidebarResponsive({ isOpen, onClose }) {
           />
         </Box>
         <DrawerBody p={3}>
-          {SIDEBAR_GROUPS.map((group) => (
+          {visibleGroups.map((group) => (
             <Box key={group.title} mb={4}>
               <Text fontSize="11px" fontWeight="700" textTransform="uppercase" letterSpacing="0.06em" color="gray.400" px={3} mb={1.5}>
                 {group.title}
@@ -528,46 +459,13 @@ export function SidebarResponsive({ isOpen, onClose }) {
                   const badgeCount = item.badgeKey ? counts[item.badgeKey] || 0 : 0;
 
                   return (
-                    <Flex
+                    <SidebarItem
                       key={item.path}
-                      as={NavLink}
-                      to={item.path}
+                      item={item}
+                      isActive={isActive}
+                      badgeCount={badgeCount}
                       onClick={onClose}
-                      align="center"
-                      px={3}
-                      py={2}
-                      borderRadius="12px"
-                      bg={isActive ? "linear-gradient(135deg, #028A86 0%, #007A78 100%)" : "transparent"}
-                      color={isActive ? "white" : "gray.700"}
-                      fontWeight={isActive ? "700" : "600"}
-                      fontSize="13px"
-                      boxShadow={isActive ? "0 4px 14px rgba(0, 128, 128, 0.28)" : "none"}
-                    >
-                      <Flex
-                        boxSize="28px"
-                        borderRadius="8px"
-                        bg={isActive ? "whiteAlpha.250" : "teal.50"}
-                        color={isActive ? "white" : "#008080"}
-                        align="center"
-                        justify="center"
-                        mr={3}
-                        flexShrink={0}
-                      >
-                        <Icon as={item.icon} boxSize={4} />
-                      </Flex>
-                      <Text flex="1">{item.name}</Text>
-                      {badgeCount > 0 && (
-                        <Badge
-                          bg={isActive ? "whiteAlpha.300" : "teal.500"}
-                          color="white"
-                          borderRadius="full"
-                          px={1.5}
-                          fontSize="2xs"
-                        >
-                          {badgeCount}
-                        </Badge>
-                      )}
-                    </Flex>
+                    />
                   );
                 })}
               </VStack>

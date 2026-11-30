@@ -18,6 +18,21 @@ import ToastProvider from "components/feedback/ToastProvider";
 // Restore the pre-Redux session once, before any guard decides.
 store.dispatch(initializeAuth());
 
+// Global unhandled promise rejection trap
+if (typeof window !== "undefined") {
+  window.addEventListener("unhandledrejection", (event) => {
+    if (
+      event?.reason?.name === "CanceledError" ||
+      event?.reason?.isCanceled ||
+      event?.reason?.code === "ERR_CANCELED"
+    ) {
+      event.preventDefault();
+      return;
+    }
+    console.error("Unhandled promise rejection caught globally:", event.reason);
+  });
+}
+
 // Enforce single consistent light mode across the platform
 const forcedLightModeManager = {
   type: "localStorage",

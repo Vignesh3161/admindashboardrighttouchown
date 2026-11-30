@@ -27,8 +27,9 @@ import {
   AlertIcon,
   useColorMode,
 } from "@chakra-ui/react";
-import { useAppToast } from "components/feedback";
+import { useAppToast, FormErrorSummary } from "components/feedback";
 import { getScheduledPoolConfig, updateScheduledPoolConfig } from "api/scheduling";
+import { unwrapSchedulingPayload } from "./schedulingFormatters";
 
 export default function PoolConfigModal({ isOpen, onClose, onConfigSaved }) {
   const toast = useAppToast();
@@ -39,37 +40,47 @@ export default function PoolConfigModal({ isOpen, onClose, onConfigSaved }) {
   const [saving, setSaving] = useState(false);
   const [enabled, setEnabled] = useState(true);
   const [escalationLeadMinutes, setEscalationLeadMinutes] = useState(120);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(null);
+  const [saveError, setSaveError] = useState(null);
+
+  const fetchConfig = async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      setSaveError(null);
+      const { data, error: requestError } = await getScheduledPoolConfig();
+      if (requestError) {
+        setError(requestError);
+        return;
+      }
+
+      const cfg = unwrapSchedulingPayload(data);
+      if (typeof cfg.enabled === "boolean") setEnabled(cfg.enabled);
+      if (typeof cfg.escalationLeadMinutes === "number") {
+        setEscalationLeadMinutes(cfg.escalationLeadMinutes);
+      }
+    } catch (err) {
+      console.error("fetchConfig error:", err);
+      setError(err?.message || "Failed to load pool configuration.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) return;
-    const fetchConfig = async () => {
-      try {
-        setLoading(true);
-        setError("");
-        const res = await getScheduledPoolConfig();
-        const cfg = res?.result || res || {};
-        if (typeof cfg.enabled === "boolean") setEnabled(cfg.enabled);
-        if (typeof cfg.escalationLeadMinutes === "number") {
-          setEscalationLeadMinutes(cfg.escalationLeadMinutes);
-        }
-      } catch (err) {
-        console.error("fetchConfig error:", err);
-        setError(err?.message || "Failed to load pool configuration.");
-      } finally {
-        setLoading(false);
-      }
-    };
     fetchConfig();
   }, [isOpen]);
 
   const handleSave = async () => {
     try {
       setSaving(true);
-      await updateScheduledPoolConfig({
+      setSaveError(null);
+      const { error: reqSaveError } = await updateScheduledPoolConfig({
         enabled,
         escalationLeadMinutes: Number(escalationLeadMinutes) || 120,
       });
+      if (reqSaveError) throw new Error(reqSaveError);
 
       toast({
         title: "Pool Configuration Saved",
@@ -83,10 +94,10 @@ export default function PoolConfigModal({ isOpen, onClose, onConfigSaved }) {
       onClose();
     } catch (err) {
       console.error("handleSave config error:", err);
-      toast({
+      setSaveError(err);
+      toast.error(err, {
         title: "Save Failed",
         description: err?.message || "Could not update pool configuration.",
-        status: "error",
         duration: 4000,
         isClosable: true,
       });
@@ -121,12 +132,12 @@ export default function PoolConfigModal({ isOpen, onClose, onConfigSaved }) {
         <ModalCloseButton top={4} right={4} />
 
         <ModalBody pt={1} pb={4}>
-          {error && (
-            <Alert status="error" borderRadius="8px" mb={3} fontSize="xs">
-              <AlertIcon />
-              {error}
-            </Alert>
-          )}
+          <Box mb={3}>
+            <FormErrorSummary
+              error={error || saveError}
+              onRetry={error ? fetchConfig : undefined}
+            />
+          </Box>
 
           {loading ? (
             <Skeleton h="120px" borderRadius="10px" />

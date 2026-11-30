@@ -33,3 +33,15 @@ export const updateWithdrawalSettings = (body) =>
       .catch(() => apiClient.put("/admin/settings/auto-payout", body))
   );
 
+
+// Global INCLUSIVE GST rate — single source of truth for service pricing.
+// The owner-entered price is the customer-facing total; GST is extracted from
+// it and never added on top. Changes apply to new bookings only.
+export const getGstSetting = () =>
+  handle(apiClient.get("/admin/settings/gst"));
+
+export const updateGstSetting = (gstPercentage) =>
+  handle(apiClient.put("/admin/settings/gst", { gstPercentage }));
+
+export const resetGstSetting = () =>
+  handle(apiClient.post("/admin/settings/gst/reset"));

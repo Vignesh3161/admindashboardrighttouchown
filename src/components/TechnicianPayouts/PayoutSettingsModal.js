@@ -17,8 +17,6 @@ import {
   Text,
   Alert,
   AlertIcon,
-  Spinner,
-  Center,
   Icon,
   Badge,
   Button,
@@ -43,7 +41,12 @@ import {
  * Admin / Owner console to review and update live GlobalSetting payout limits,
  * maintenance floors, and dual-approval thresholds.
  */
-export default function PayoutSettingsModal({ isOpen, onClose, onSuccess }) {
+export default function PayoutSettingsModal({
+  isOpen,
+  onClose,
+  onSuccess,
+  isOwner = true,
+}) {
   const toast = useAppToast();
   const { colorMode } = useColorMode();
   const isDark = colorMode === "dark";
@@ -225,7 +228,7 @@ export default function PayoutSettingsModal({ isOpen, onClose, onSuccess }) {
               onClick={handleSave}
               isLoading={saving}
               loadingText="Saving Settings..."
-              isDisabled={loading || saving}
+              isDisabled={loading || saving || !isOwner}
             >
               Save Policy Configuration
             </Button>
@@ -243,6 +246,13 @@ export default function PayoutSettingsModal({ isOpen, onClose, onSuccess }) {
             <Alert status="error" borderRadius="12px" fontSize="xs">
               <AlertIcon />
               <Text>{errorMsg}</Text>
+            </Alert>
+          )}
+
+          {!isOwner && (
+            <Alert status="warning" borderRadius="12px" fontSize="xs">
+              <AlertIcon />
+              <Text>Owner access is required to change the payout policy.</Text>
             </Alert>
           )}
 
@@ -383,6 +393,29 @@ export default function PayoutSettingsModal({ isOpen, onClose, onSuccess }) {
                   </FormHelperText>
                 </FormControl>
 
+                {/* Dual Approval Threshold */}
+                <FormControl isRequired>
+                  <FormLabel fontSize="xs" fontWeight="700">
+                    Dual-Approval Threshold (₹)
+                  </FormLabel>
+                  <InputGroup size="md">
+                    <InputLeftElement pointerEvents="none">
+                      <Icon as={FaRupeeSign} color="gray.400" />
+                    </InputLeftElement>
+                    <Input
+                      type="number"
+                      borderRadius="10px"
+                      value={dualApprovalThreshold}
+                      onChange={(e) => setDualApprovalThreshold(e.target.value)}
+                      min={0}
+                      fontWeight="700"
+                    />
+                  </InputGroup>
+                  <FormHelperText fontSize="3xs">
+                    Withdrawals at or above this amount require a second admin approval (Owner + Finance Approver)
+                  </FormHelperText>
+                </FormControl>
+
                 {/* Direct Transfer Guide Callout */}
                 <Box p={3} borderRadius="10px" bg="teal.50" border="1px solid" borderColor="teal.200" fontSize="2xs">
                   <HStack spacing={1.5} color="teal.800" fontWeight="800" mb={1}>
@@ -446,4 +479,5 @@ PayoutSettingsModal.propTypes = {
   isOpen: PropTypes.bool.isRequired,
   onClose: PropTypes.func.isRequired,
   onSuccess: PropTypes.func,
+  isOwner: PropTypes.bool,
 };

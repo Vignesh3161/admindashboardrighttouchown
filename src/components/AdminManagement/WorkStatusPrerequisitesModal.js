@@ -449,9 +449,10 @@ const WorkStatusPrerequisitesModal = ({
               </HStack>
 
               {gates.training.passed ? (
-                <Text color="green.600" fontSize="2xs" fontWeight="bold" px={2}>
-                  Done
-                </Text>
+                <HStack spacing={1} color="green.600" fontSize="xs" fontWeight="bold" px={2}>
+                  <FaCheck fontSize="11px" />
+                  <Text fontSize="2xs">Done</Text>
+                </HStack>
               ) : (
                 onCompleteTraining && (
                   <Button
