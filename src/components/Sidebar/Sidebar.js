@@ -407,7 +407,7 @@ Sidebar.propTypes = {
 /**
  * Mobile Sidebar Drawer Component
  */
-export function SidebarResponsive({ isOpen, onClose }) {
+export function SidebarResponsive({ isOpen = false, onClose = () => {} }) {
   const location = useLocation();
   const { counts } = useAdminNotificationCounts();
   const role = useAppSelector(selectRole);
@@ -483,6 +483,6 @@ export function SidebarResponsive({ isOpen, onClose }) {
 }
 
 SidebarResponsive.propTypes = {
-  isOpen: PropTypes.bool.isRequired,
-  onClose: PropTypes.func.isRequired,
+  isOpen: PropTypes.bool,
+  onClose: PropTypes.func,
 };

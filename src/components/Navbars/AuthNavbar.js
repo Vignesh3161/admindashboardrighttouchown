@@ -20,7 +20,6 @@ import {
   RocketIcon,
 } from "components/Icons/Icons";
 
-import { SidebarResponsive } from "components/Sidebar/Sidebar";
 import React from "react";
 import { NavLink } from "react-router-dom";
 
@@ -138,30 +137,7 @@ export default function AuthNavbar(props) {
     >
       <Flex w="100%" justifyContent={{ sm: "start", lg: "space-between" }}>
         {brand}
-        <Box
-          ms={{ base: "auto", lg: "0px" }}
-          display={{ base: "flex", lg: "none" }}
-        >
-          <SidebarResponsive
-            hamburgerColor={hamburgerColor}
-            logoText={props.logoText}
-            secondary={props.secondary}
-            logo={
-              <Stack direction="row" spacing="12px" align="center" justify="center">
-                <ArgonLogoDark w="74px" h="27px" />
-                <Box
-                  w="1px"
-                  h="20px"
-                  bg="gray.700"
-                />
-                <ChakraLogoDark w="82px" h="21px" />
-              </Stack>
-            }
-            {...rest}
-          />
-        </Box>
         {/* {linksAuth} */}
-       
       </Flex>
     </Flex>
   );

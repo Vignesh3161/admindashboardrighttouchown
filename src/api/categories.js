@@ -22,13 +22,17 @@ export const removeCategoryImage = (categoryId) =>
     })
   );
 
-export const getAllCategories = (categoryType) => {
-  // Additive optional filter: legacy callers request
-  // GET /user/getAllcategory?categoryType=<service|product>. Omitting the
-  // argument preserves this module's original contract (no query string).
-  const url = categoryType
-    ? `/user/getAllcategory?categoryType=${encodeURIComponent(categoryType)}`
-    : "/user/getAllcategory";
+export const getAllCategories = (categoryType, options = {}) => {
+  // Additive optional filter: callers request
+  // GET /user/getAllcategory?categoryType=<service|product>&includeInactive=true.
+  // In admin context, includeInactive defaults to true so deactivated
+  // categories remain visible and toggleable.
+  const includeInactive = options.includeInactive !== undefined ? options.includeInactive : true;
+  const params = new URLSearchParams();
+  if (categoryType) params.append("categoryType", categoryType);
+  if (includeInactive) params.append("includeInactive", "true");
+  const qs = params.toString();
+  const url = qs ? `/user/getAllcategory?${qs}` : "/user/getAllcategory";
   return handle(apiClient.get(url));
 };
 export const getCategoryById = (id) =>

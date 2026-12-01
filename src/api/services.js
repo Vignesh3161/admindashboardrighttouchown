@@ -38,9 +38,9 @@ export const replaceServiceImages = (files, serviceId) => {
 };
 
 export const getAllServices = () =>
-  handle(apiClient.get("/user/getAllServices"));
+  handle(apiClient.get("/admin/services"));
 export const getServiceById = (id) =>
-  handle(apiClient.get(`/user/getServiceById/${id}`));
+  handle(apiClient.get(`/admin/services/${id}`));
 export const updateService = (id, body) =>
   handle(apiClient.put(`/user/updateService/${id}`, body));
 export const toggleServiceZoneRestriction = (id, zoneRestricted) =>

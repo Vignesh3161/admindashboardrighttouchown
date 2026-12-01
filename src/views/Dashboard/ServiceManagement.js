@@ -1005,8 +1005,17 @@ export default function ServiceManagement() {
         pricingType: newService.pricingType || "fixed",
         serviceCost: Number(newService.serviceCost),
         minimumVisitCharge: Number(newService.minimumVisitCharge || 0),
-        serviceDiscountPercentage: Number(newService.serviceDiscountPercentage || 0),
-        commissionPercentage: Number(newService.commissionPercentage || 0),
+        serviceDiscountPercentage: Math.min(
+          100,
+          Math.max(0, Number(newService.serviceDiscountPercentage ?? 0) || 0)
+        ),
+        ...(selectedService &&
+        newService._commissionAbsentOnLoad &&
+        (newService.commissionPercentage === undefined ||
+          newService.commissionPercentage === null ||
+          newService.commissionPercentage === "")
+          ? {}
+          : { commissionPercentage: Number(newService.commissionPercentage ?? 0) }),
         whatIncluded: newService.whatIncluded || [],
         whatNotIncluded: newService.whatNotIncluded || [],
         serviceImages: newService.serviceImages?.map(img => {
@@ -1189,8 +1198,13 @@ export default function ServiceManagement() {
       pricingType: service.pricingType || "fixed",
       serviceCost: service.serviceCost || 0,
       minimumVisitCharge: service.minimumVisitCharge || 0,
-      serviceDiscountPercentage: service.serviceDiscountPercentage || 0,
-      commissionPercentage: service.commissionPercentage || 0,
+      serviceDiscountPercentage: service.serviceDiscountPercentage ?? 0,
+      commissionPercentage:
+        service.commissionPercentage !== undefined && service.commissionPercentage !== null
+          ? Number(service.commissionPercentage)
+          : undefined,
+      _commissionAbsentOnLoad:
+        service.commissionPercentage === undefined || service.commissionPercentage === null,
       whatIncluded: service.whatIncluded || [],
       whatNotIncluded: service.whatNotIncluded || [],
       serviceImages: service.serviceImages || [],
@@ -1397,17 +1411,10 @@ export default function ServiceManagement() {
       await updateService(service._id, { isActive: nextActive });
       await dispatch(fetchServices({ force: true })).unwrap();
       invalidateSharedKeys();
-      toast({
-        title: `Service ${nextActive ? "Activated" : "Deactivated"}`,
-        description: `"${service.serviceName || "Service"}" is now ${nextActive ? "active" : "inactive"}.`,
-        status: "success",
-        duration: 2500,
-        isClosable: true,
-      });
     } catch (err) {
       console.error("Failed to toggle service status:", err);
-      toast.error(err?.message || "Failed to update service status");
       dispatch(fetchServices({ force: true }));
+      throw err;
     }
   };
 
@@ -1421,17 +1428,10 @@ export default function ServiceManagement() {
       });
       await dispatch(fetchCategories({ categoryType: "service", force: true })).unwrap();
       invalidateSharedKeys();
-      toast({
-        title: `Category ${nextActive ? "Activated" : "Deactivated"}`,
-        description: `"${category.category || category.name || "Category"}" is now ${nextActive ? "active" : "inactive"}.`,
-        status: "success",
-        duration: 2500,
-        isClosable: true,
-      });
     } catch (err) {
       console.error("Failed to toggle category status:", err);
-      toast.error(err?.message || "Failed to update category status");
       dispatch(fetchCategories({ categoryType: "service", force: true }));
+      throw err;
     }
   };
 

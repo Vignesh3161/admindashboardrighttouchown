@@ -47,6 +47,10 @@ import {
 } from "components/common";
 import FormErrorSummary from "components/feedback/FormErrorSummary";
 import GstSettingsModal from "components/Settings/GstSettingsModal";
+import {
+  clampDiscountPercentage,
+  computeServiceEditorPreview,
+} from "./servicePricingPreview";
 
 /**
  * CategoryServiceEditor Component
@@ -159,17 +163,24 @@ export default function CategoryServiceEditor(props) {
     }
   };
 
-  // Customer price is GST-INCLUSIVE. Commission and technician payout are
-  // computed on the ex-GST base, exactly like the booking snapshot.
-  const cost = Number(newService?.serviceCost || 0);
-  const commission = Number(newService?.commissionPercentage || 12);
-  const gstRate = Math.max(0, Number(gstPercentage) || 0);
-  const inclusiveBase = gstRate > 0 ? cost / (1 + gstRate / 100) : cost;
-  const gstIncludedAmount = Math.max(0, cost - inclusiveBase);
-  const calculatedTechPayout = Math.max(
-    0,
-    inclusiveBase - (inclusiveBase * commission) / 100
-  );
+  // Customer price is GST-INCLUSIVE and reflects catalog discount (`sellingPrice`).
+  // Commission and technician payout are computed on the post-discount ex-GST base,
+  // matching Cart, Booking snapshot, and Payment calculations 1:1.
+  const {
+    mrpPrice,
+    discountPct,
+    sellingPrice,
+    commission,
+    gstRate,
+    inclusiveBase,
+    gstIncludedAmount,
+    calculatedTechPayout,
+  } = computeServiceEditorPreview({
+    serviceCost: newService?.serviceCost,
+    serviceDiscountPercentage: newService?.serviceDiscountPercentage,
+    commissionPercentage: newService?.commissionPercentage,
+    gstPercentage,
+  });
 
   return (
     <Flex flexDirection="column" minH="100%" w="100%" bg={useColorModeValue("gray.50", "gray.900")}>
@@ -517,14 +528,34 @@ export default function CategoryServiceEditor(props) {
                     <InputGroup size="md">
                       <Input
                         type="number"
-                        placeholder="12"
-                        value={newService?.commissionPercentage ?? 12}
+                        min={0}
+                        max={50}
+                        placeholder="0"
+                        value={
+                          newService?.commissionPercentage === undefined ||
+                          newService?.commissionPercentage === null
+                            ? ""
+                            : newService.commissionPercentage
+                        }
                         onChange={(e) => {
                           markDirty();
                           setNewService({
                             ...newService,
-                            commissionPercentage: e.target.value === "" ? "" : Number(e.target.value),
+                            _commissionAbsentOnLoad: false,
+                            commissionPercentage:
+                              e.target.value === ""
+                                ? ""
+                                : Math.min(50, Math.max(0, Number(e.target.value))),
                           });
+                        }}
+                        onBlur={() => {
+                          if (newService?.commissionPercentage === "") {
+                            setNewService({
+                              ...newService,
+                              _commissionAbsentOnLoad: false,
+                              commissionPercentage: 0,
+                            });
+                          }
                         }}
                         borderRadius="8px"
                       />
@@ -534,6 +565,20 @@ export default function CategoryServiceEditor(props) {
                     </InputGroup>
                   </FormControl>
                 </SimpleGrid>
+
+                {/* Customer card selling price preview (full admin price after discount) */}
+                <Box p={3} bg="purple.50" borderRadius="8px" border="1px solid" borderColor="purple.100">
+                  <Text fontSize="2xs" fontWeight="600" color="purple.800" textTransform="uppercase">
+                    Customer Card Price (After Discount)
+                  </Text>
+                  <Text fontSize="sm" fontWeight="700" color="purple.900" mt={0.5}>
+                    Customer pays ₹{sellingPrice.toFixed(2)} (MRP ₹{mrpPrice.toFixed(2)}
+                    {discountPct > 0 ? ` · ${discountPct}% off` : ""})
+                  </Text>
+                  <Text fontSize="2xs" color="purple.600" mt={0.5}>
+                    Shown in full on Service Card; split into ex-GST base + GST only in Cart &amp; Checkout.
+                  </Text>
+                </Box>
 
                 {/* Global inclusive GST — read-only; managed from one owner setting. */}
                 <Box p={3} bg="blue.50" borderRadius="8px" border="1px solid" borderColor="blue.100">
@@ -572,6 +617,8 @@ export default function CategoryServiceEditor(props) {
                     <InputGroup size="md">
                       <Input
                         type="number"
+                        min={0}
+                        max={100}
                         placeholder="0"
                         value={newService?.serviceDiscountPercentage ?? 0}
                         onChange={(e) => {
@@ -579,8 +626,20 @@ export default function CategoryServiceEditor(props) {
                           setNewService({
                             ...newService,
                             serviceDiscountPercentage:
-                              e.target.value === "" ? "" : Number(e.target.value),
+                              e.target.value === "" ? "" : clampDiscountPercentage(e.target.value),
                           });
+                        }}
+                        onBlur={() => {
+                          if (
+                            newService?.serviceDiscountPercentage === "" ||
+                            newService?.serviceDiscountPercentage === undefined ||
+                            newService?.serviceDiscountPercentage === null
+                          ) {
+                            setNewService({
+                              ...newService,
+                              serviceDiscountPercentage: 0,
+                            });
+                          }
                         }}
                         borderRadius="8px"
                       />

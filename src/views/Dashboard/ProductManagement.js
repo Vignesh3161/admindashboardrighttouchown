@@ -2873,17 +2873,10 @@ export default function ProductManagement() {
       await updateProducts(product._id, { isActive: nextActive });
       await dispatch(fetchProducts({ force: true })).unwrap();
       invalidateSharedKeys();
-      toast({
-        title: `Product ${nextActive ? "Activated" : "Deactivated"}`,
-        description: `"${product.name || product.productName || "Product"}" is now ${nextActive ? "active" : "inactive"}.`,
-        status: "success",
-        duration: 2500,
-        isClosable: true,
-      });
     } catch (err) {
       console.error("Failed to toggle product status:", err);
-      toast.error(err?.message || "Failed to update product status");
       dispatch(fetchProducts({ force: true }));
+      throw err;
     }
   };
 
@@ -2897,17 +2890,10 @@ export default function ProductManagement() {
       });
       await dispatch(fetchCategories({ categoryType: "product", force: true })).unwrap();
       invalidateSharedKeys();
-      toast({
-        title: `Category ${nextActive ? "Activated" : "Deactivated"}`,
-        description: `"${category.category || category.name || "Category"}" is now ${nextActive ? "active" : "inactive"}.`,
-        status: "success",
-        duration: 2500,
-        isClosable: true,
-      });
     } catch (err) {
       console.error("Failed to toggle category status:", err);
-      toast.error(err?.message || "Failed to update category status");
       dispatch(fetchCategories({ categoryType: "product", force: true }));
+      throw err;
     }
   };
 

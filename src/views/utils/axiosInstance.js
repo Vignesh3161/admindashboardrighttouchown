@@ -850,10 +850,13 @@ export const getAllProduct = async () => {
 // 7. API CALL FUNCTIONS
 // =========================================================
 // -----Service Category APIs -----
-export const getAllCategories = async (categoryType = "product") => {
+export const getAllCategories = async (categoryType = "product", includeInactive = true) => {
   try {
     const token = getToken();
-    const response = await fetch(`${BASE_URL}/user/getAllcategory?categoryType=${categoryType}`, {
+    const query = new URLSearchParams();
+    if (categoryType) query.append("categoryType", categoryType);
+    if (includeInactive) query.append("includeInactive", "true");
+    const response = await fetch(`${BASE_URL}/user/getAllcategory?${query.toString()}`, {
       method: "GET",
       headers: {
         "Content-Type": "application/json",
@@ -884,8 +887,14 @@ export const createCategories = async (categoryData) => {
       body: JSON.stringify(categoryData),
     });
     if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.message || `Error: ${response.status}`);
+      let errorMessage = `Error: ${response.status}`;
+      try {
+        const errorData = await response.json();
+        errorMessage = errorData.result?.error || errorData.message || errorData.error || errorMessage;
+      } catch (_e) {
+        // use fallback status
+      }
+      throw new Error(errorMessage);
     }
     return await response.json();
   } catch (error) {
@@ -1052,7 +1061,16 @@ export const updateCategories = async (categoryId, updatedData) => {
       },
       body: JSON.stringify(updatedData),
     });
-    if (!response.ok) throw new Error(`Error: ${response.status}`);
+    if (!response.ok) {
+      let errorMessage = `Error: ${response.status}`;
+      try {
+        const errorData = await response.json();
+        errorMessage = errorData.result?.error || errorData.message || errorData.error || errorMessage;
+      } catch (_e) {
+        // use fallback status
+      }
+      throw new Error(errorMessage);
+    }
     return await response.json();
   } catch (error) {
     console.error("Error updating category:", error);
@@ -1301,7 +1319,7 @@ export const deleteServiceImage = async (serviceId, publicId) => {
 export const getAllServices = async () => {
   try {
     const token = getToken();
-    const response = await fetch(`${BASE_URL}/user/getAllServices`, {
+    const response = await fetch(`${BASE_URL}/admin/services`, {
       method: "GET",
       headers: {
         "Content-Type": "application/json",
@@ -1351,7 +1369,7 @@ export const deleteService = async (serviceId) => {
 export const getAllProducts = async () => {
   try {
     const token = getToken();
-    const response = await fetch(`${BASE_URL}/user/getproduct`, {
+    const response = await fetch(`${BASE_URL}/user/getproduct?limit=1000&includeInactive=true`, {
       method: "GET",
       headers: { "Content-Type": "application/json", token: token, Authorization: `Bearer ${token}` },
     });
@@ -1409,14 +1427,18 @@ export const createProducts = async (productData) => {
 export const updateProducts = async (productId, updatedData) => {
   try {
     const token = getToken();
+    const isFormData = typeof FormData !== "undefined" && updatedData instanceof FormData;
+    const headers = {
+      token: token,
+      Authorization: `Bearer ${token}`
+    };
+    if (!isFormData) {
+      headers["Content-Type"] = "application/json";
+    }
     const response = await fetch(`${BASE_URL}/user/updateProduct/${productId}`, {
       method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        token: token,
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify(updatedData),
+      headers,
+      body: isFormData ? updatedData : JSON.stringify(updatedData),
     });
 
     if (!response.ok) {
@@ -3175,7 +3197,7 @@ export const getCategoryById = async (categoryId) => {
 export const getServiceById = async (serviceId) => {
   try {
     const token = getToken();
-    const response = await fetch(`${BASE_URL}/user/getServiceById/${serviceId}`, {
+    const response = await fetch(`${BASE_URL}/admin/services/${serviceId}`, {
       method: "GET",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     });

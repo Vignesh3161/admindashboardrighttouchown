@@ -37,7 +37,14 @@ export const replaceProductImages = (files, productId) => {
   );
 };
 
-export const getAllProducts = () => handle(apiClient.get("/user/getProduct"));
+export const getAllProducts = (options = {}) => {
+  const includeInactive = options.includeInactive !== undefined ? options.includeInactive : true;
+  const limit = options.limit || 1000;
+  const params = new URLSearchParams();
+  if (includeInactive) params.append("includeInactive", "true");
+  params.append("limit", String(limit));
+  return handle(apiClient.get(`/user/getProduct?${params.toString()}`));
+};
 export const getProductById = (id) =>
   handle(apiClient.get(`/user/getOneProduct/${id}`));
 export const updateProduct = (id, body) =>

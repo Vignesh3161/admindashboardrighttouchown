@@ -4818,22 +4818,6 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                       Add Zone
                     </Button>
                   )}
-                  <Button
-                    size="sm"
-                    variant="solid"
-                    bg="teal.600"
-                    color="white"
-                    _hover={{ bg: "teal.700", transform: "translateY(-1px)" }}
-                    _active={{ bg: "teal.800", transform: "translateY(0)" }}
-                    borderRadius="8px"
-                    fontWeight="600"
-                    boxShadow="sm"
-                    onClick={() => handleBulkToggleAllDistricts(true)}
-                    isLoading={isLoading}
-                    title="Initialize and add all 38 official Tamil Nadu revenue districts with Survey of India boundary geocodes"
-                  >
-                    Add All 38 Districts
-                  </Button>
                   {activeTab === 4 && (
                     <RefreshButton
                       onClick={handleContextualRefresh}
