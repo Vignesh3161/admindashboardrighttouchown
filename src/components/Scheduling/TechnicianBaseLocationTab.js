@@ -12,7 +12,6 @@ import {
   Th,
   Thead,
   Tr,
-  Spinner,
   Center,
   Badge,
   HStack,
@@ -25,6 +24,15 @@ import {
   InputLeftElement,
   InputRightElement,
   Link,
+  Modal,
+  ModalOverlay,
+  ModalContent,
+  ModalHeader,
+  ModalCloseButton,
+  ModalBody,
+  ModalFooter,
+  FormControl,
+  FormLabel,
   useColorMode,
 } from "@chakra-ui/react";
 import {
@@ -34,13 +42,14 @@ import {
   FaTimes,
   FaCheckCircle,
   FaExternalLinkAlt,
+  FaMapMarkerAlt,
 } from "react-icons/fa";
 import { MdRefresh } from "react-icons/md";
 import { useAppToast } from "components/feedback";
 import { TableSkeleton } from "components/common";
 import TablePagination from "components/common/TablePagination";
 import StatusBadge from "components/common/StatusBadge";
-import { getMissingBaseLocations } from "api/scheduling";
+import { getMissingBaseLocations, setTechnicianBaseLocation } from "api/scheduling";
 import { getGoogleMapsUrl } from "./schedulingFormatters";
 
 export default function TechnicianBaseLocationTab({ onRefreshMissingCount }) {
@@ -55,6 +64,54 @@ export default function TechnicianBaseLocationTab({ onRefreshMissingCount }) {
   const [limit, setLimit] = useState(25);
   const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 25, totalPages: 1 });
   const [copiedKey, setCopiedKey] = useState("");
+  const [editingTech, setEditingTech] = useState(null);
+  const [latInput, setLatInput] = useState("");
+  const [lngInput, setLngInput] = useState("");
+  const [reasonInput, setReasonInput] = useState("");
+  const [savingOrigin, setSavingOrigin] = useState(false);
+
+  const openOriginModal = (tech) => {
+    const loc = tech.serviceBaseLocation || tech.baseLocation || {};
+    const coords = loc.coordinates || [];
+    const lat = coords.length === 2 ? coords[1] : loc.latitude ?? "";
+    const lng = coords.length === 2 ? coords[0] : loc.longitude ?? "";
+    setEditingTech(tech);
+    setLatInput(lat !== "" && lat != null ? String(lat) : "");
+    setLngInput(lng !== "" && lng != null ? String(lng) : "");
+    setReasonInput("Verified base location from Admin Ops");
+  };
+
+  const handleSaveOrigin = async () => {
+    const tId = idOf(editingTech);
+    const lat = Number(latInput);
+    const lng = Number(lngInput);
+    if (!tId || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      toast({ title: "Enter valid numeric latitude and longitude", status: "warning" });
+      return;
+    }
+    try {
+      setSavingOrigin(true);
+      const { error } = await setTechnicianBaseLocation(tId, {
+        latitude: lat,
+        longitude: lng,
+        verified: true,
+        force: true,
+        reason: reasonInput.trim() || "Verified base location by Admin",
+      });
+      if (error) throw new Error(error);
+      toast({
+        title: "Service Base Origin Verified",
+        description: `${editingTech?.name || "Technician"} is now cleared for scheduled matching.`,
+        status: "success",
+      });
+      setEditingTech(null);
+      loadMissing();
+    } catch (err) {
+      toast.error(err, { title: "Update Base Origin Failed" });
+    } finally {
+      setSavingOrigin(false);
+    }
+  };
 
   const copyToClipboard = (text, key, label = "Item") => {
     if (!text) return;
@@ -108,7 +165,7 @@ export default function TechnicianBaseLocationTab({ onRefreshMissingCount }) {
     return techList.filter((t) => {
       const name = String(t.name || t.user?.name || "").toLowerCase();
       const phone = String(t.mobileNumber || t.phone || t.user?.phone || "").toLowerCase();
-      const dist = String(t.district?.name || t.district || "").toLowerCase();
+      const dist = String(t.districtName || t.district?.name || t.district || "").toLowerCase();
       const id = String(t._id || t.id || "").toLowerCase();
       return name.includes(q) || phone.includes(q) || dist.includes(q) || id.includes(q);
     });
@@ -192,8 +249,9 @@ export default function TechnicianBaseLocationTab({ onRefreshMissingCount }) {
                 <Th py={3.5}>TECHNICIAN NAME &amp; ID</Th>
                 <Th py={3.5}>MOBILE PHONE</Th>
                 <Th py={3.5}>APPROVED DISTRICT</Th>
-                <Th py={3.5}>GPS LOCATION STATUS</Th>
-                <Th py={3.5}>GPS COORDINATES</Th>
+                <Th py={3.5}>LOCATION STATUS</Th>
+                <Th py={3.5}>BASE MAP PIN</Th>
+                <Th py={3.5} textAlign="right">ACTIONS</Th>
               </Tr>
             </Thead>
             <Tbody>
@@ -201,11 +259,11 @@ export default function TechnicianBaseLocationTab({ onRefreshMissingCount }) {
                 const tId = idOf(t);
                 const tName = t.name || t.user?.name || "Technician";
                 const phone = t.mobileNumber || t.phone || t.user?.phone || "—";
-                const dist = t.district?.name || t.district || "Unassigned";
+                const dist = t.districtName || t.district?.name || t.district || "Unassigned";
                 const loc = t.serviceBaseLocation || t.baseLocation || {};
                 const coords = loc.coordinates || [];
                 const hasCoords = coords.length === 2 || (loc.latitude && loc.longitude);
-                const isVerified = Boolean(loc.verified);
+                const isVerified = Boolean(t.verified ?? t.serviceBaseLocationVerified ?? loc.verified);
 
                 const lat = coords.length === 2 ? coords[1] : loc.latitude;
                 const lng = coords.length === 2 ? coords[0] : loc.longitude;
@@ -252,17 +310,11 @@ export default function TechnicianBaseLocationTab({ onRefreshMissingCount }) {
                     {/* Location Status */}
                     <Td py={3}>
                       {!hasCoords ? (
-                        <StatusBadge colorScheme="red" variant="solid" showDot>
-                          Missing Origin
-                        </StatusBadge>
+                        <StatusBadge colorScheme="red" label="Missing Location" variant="solid" showDot />
                       ) : !isVerified ? (
-                        <StatusBadge colorScheme="orange" variant="subtle" showDot>
-                          Unverified Origin
-                        </StatusBadge>
+                        <StatusBadge colorScheme="orange" label="Needs Verification" variant="subtle" showDot />
                       ) : (
-                        <StatusBadge colorScheme="green" variant="subtle" showDot>
-                          Verified
-                        </StatusBadge>
+                        <StatusBadge colorScheme="green" label="Verified" variant="subtle" showDot />
                       )}
                     </Td>
 
@@ -289,9 +341,21 @@ export default function TechnicianBaseLocationTab({ onRefreshMissingCount }) {
                         </VStack>
                       ) : (
                         <Text fontSize="2xs" color="gray.400" fontStyle="italic">
-                          No coordinates on file
+                          No map pin saved yet
                         </Text>
                       )}
+                    </Td>
+
+                    <Td py={3} textAlign="right">
+                      <Button
+                        size="xs"
+                        colorScheme="teal"
+                        variant={hasCoords ? "outline" : "solid"}
+                        leftIcon={<Icon as={FaMapMarkerAlt} />}
+                        onClick={() => openOriginModal(t)}
+                      >
+                        {hasCoords ? "Verify / Update" : "Set Base Location"}
+                      </Button>
                     </Td>
                   </Tr>
                 );
@@ -323,6 +387,67 @@ export default function TechnicianBaseLocationTab({ onRefreshMissingCount }) {
           />
         </Box>
       )}
+
+      {/* Set & Verify Base Origin Modal */}
+      <Modal isOpen={Boolean(editingTech)} onClose={() => setEditingTech(null)} size="md">
+        <ModalOverlay bg="blackAlpha.600" backdropFilter="blur(2px)" />
+        <ModalContent borderRadius="16px" bg={isDark ? "gray.850" : "white"}>
+          <ModalHeader fontSize="md" fontWeight="800">
+            Set &amp; Verify Service Base Origin
+          </ModalHeader>
+          <ModalCloseButton />
+          <ModalBody pb={4}>
+            <Text fontSize="xs" color="gray.500" mb={3}>
+              Technician: <strong>{editingTech?.name || "Technician"}</strong> ({editingTech?.phone || editingTech?.mobileNumber || "No phone"})
+            </Text>
+            <HStack spacing={3} mb={3}>
+              <FormControl isRequired>
+                <FormLabel fontSize="xs" fontWeight="700">Latitude</FormLabel>
+                <Input
+                  size="sm"
+                  type="number"
+                  step="any"
+                  placeholder="e.g., 11.0168"
+                  value={latInput}
+                  onChange={(e) => setLatInput(e.target.value)}
+                />
+              </FormControl>
+              <FormControl isRequired>
+                <FormLabel fontSize="xs" fontWeight="700">Longitude</FormLabel>
+                <Input
+                  size="sm"
+                  type="number"
+                  step="any"
+                  placeholder="e.g., 76.9558"
+                  value={lngInput}
+                  onChange={(e) => setLngInput(e.target.value)}
+                />
+              </FormControl>
+            </HStack>
+            <FormControl>
+              <FormLabel fontSize="xs" fontWeight="700">Verification Note</FormLabel>
+              <Input
+                size="sm"
+                value={reasonInput}
+                onChange={(e) => setReasonInput(e.target.value)}
+              />
+            </FormControl>
+          </ModalBody>
+          <ModalFooter pt={1}>
+            <Button variant="ghost" size="sm" mr={2} onClick={() => setEditingTech(null)} isDisabled={savingOrigin}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              colorScheme="teal"
+              isLoading={savingOrigin}
+              onClick={handleSaveOrigin}
+            >
+              Verify &amp; Save Origin
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
     </Box>
   );
 }

@@ -6,6 +6,7 @@ import {
   Alert,
   AlertIcon,
   Button,
+  Checkbox,
   FormControl,
   FormHelperText,
   FormLabel,
@@ -13,6 +14,8 @@ import {
   Input,
   InputGroup,
   InputRightElement,
+  Select,
+  SimpleGrid,
   Spinner,
   Text,
   VStack,
@@ -21,21 +24,27 @@ import {
 import { FaPercent } from "react-icons/fa";
 import { getGstSetting, updateGstSetting } from "api/settings";
 
-/**
- * GstSettingsModal — Owner console for the single global INCLUSIVE GST rate.
- *
- * The owner-entered service price is the customer-facing total; GST is
- * extracted out of that amount and never added on top. The rate is
- * snapshotted onto each new booking, so changes never rewrite old bookings.
- */
+const validatePercent = (raw, label, max = 28) => {
+  const number = Number(raw);
+  if (raw === "" || !Number.isFinite(number)) return `Enter a valid ${label}.`;
+  if (number < 0 || number > max) return `${label} must be between 0 and ${max}.`;
+  if (Math.abs(number * 100 - Math.round(number * 100)) > 1e-9) {
+    return `${label} supports at most 2 decimal places.`;
+  }
+  return null;
+};
+
 export default function GstSettingsModal({ isOpen, onClose, onSuccess }) {
   const toast = useAppToast();
   const helperColor = useColorModeValue("gray.500", "gray.400");
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [value, setValue] = useState("0");
-  const [current, setCurrent] = useState(0);
+  const [rate, setRate] = useState("0");
+  const [model, setModel] = useState("inclusive_v3");
+  const [commissionGst, setCommissionGst] = useState("18");
+  const [tcsPercentage, setTcsPercentage] = useState("1");
+  const [tcsEnabled, setTcsEnabled] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
 
   useEffect(() => {
@@ -51,10 +60,12 @@ export default function GstSettingsModal({ isOpen, onClose, onSuccess }) {
         setErrorMsg(error);
         return;
       }
-      const rate = Number(data?.result?.gstPercentage ?? 0);
-      const safeRate = Number.isFinite(rate) ? rate : 0;
-      setCurrent(safeRate);
-      setValue(String(safeRate));
+      const result = data?.result || {};
+      setRate(String(Number(result.gstPercentage ?? 0)));
+      setModel(result.gstModel || "inclusive_v3");
+      setCommissionGst(String(Number(result.commissionGstPercentage ?? 18)));
+      setTcsPercentage(String(Number(result.tcsPercentage ?? 1)));
+      setTcsEnabled(result.tcsEnabled !== false);
     } catch (err) {
       setErrorMsg(err?.message || "Failed to load GST setting.");
     } finally {
@@ -62,42 +73,39 @@ export default function GstSettingsModal({ isOpen, onClose, onSuccess }) {
     }
   };
 
-  const validate = (raw) => {
-    const number = Number(raw);
-    if (raw === "" || !Number.isFinite(number)) return "Enter a valid GST percentage.";
-    if (number < 0 || number > 28) return "GST must be between 0 and 28.";
-    if (Math.abs(number * 100 - Math.round(number * 100)) > 1e-9) {
-      return "GST supports at most 2 decimal places.";
-    }
-    return null;
-  };
-
   const handleSave = async () => {
-    const validationError = validate(value);
-    if (validationError) {
-      setErrorMsg(validationError);
+    const errors = [
+      validatePercent(rate, "GST percentage"),
+      validatePercent(commissionGst, "Commission GST percentage"),
+      validatePercent(tcsPercentage, "TCS percentage", 10),
+    ].filter(Boolean);
+    if (errors.length > 0) {
+      setErrorMsg(errors[0]);
       return;
     }
 
     setSaving(true);
     setErrorMsg("");
     try {
-      const { data, error } = await updateGstSetting(Number(value));
+      const { data, error } = await updateGstSetting({
+        gstPercentage: Number(rate),
+        gstModel: model,
+        commissionGstPercentage: Number(commissionGst),
+        tcsPercentage: Number(tcsPercentage),
+        tcsEnabled,
+      });
       if (error) {
         setErrorMsg(error);
         return;
       }
-      const savedRate = Number(data?.result?.gstPercentage ?? Number(value));
-      setCurrent(savedRate);
-      setValue(String(savedRate));
       toast({
-        title: "GST setting saved",
+        title: "GST configuration saved",
         description: "Changes apply to new bookings only.",
         status: "success",
         duration: 3000,
         isClosable: true,
       });
-      if (onSuccess) onSuccess(savedRate);
+      if (onSuccess) onSuccess(data?.result);
       onClose();
     } catch (err) {
       setErrorMsg(err?.message || "Failed to save GST setting.");
@@ -106,15 +114,21 @@ export default function GstSettingsModal({ isOpen, onClose, onSuccess }) {
     }
   };
 
+  const exclusive = model === "exclusive_v4";
   const example = (() => {
-    const rate = Number(value);
-    if (!Number.isFinite(rate) || rate <= 0) return null;
-    const pricePaise = 100000;
-    const basePaise = Math.round((pricePaise * 100) / (100 + rate));
+    const numeric = Number(rate);
+    if (!Number.isFinite(numeric) || numeric <= 0) return null;
+    if (exclusive) {
+      const base = 2000;
+      const gst = Math.round(base * numeric) / 100;
+      return { base, gst, total: base + gst };
+    }
+    const total = 2000;
+    const basePaise = Math.round((total * 100 * 100) / (100 + numeric));
     return {
-      price: pricePaise / 100,
       base: basePaise / 100,
-      gst: (pricePaise - basePaise) / 100,
+      gst: (total * 100 - basePaise) / 100,
+      total,
     };
   })();
 
@@ -122,8 +136,8 @@ export default function GstSettingsModal({ isOpen, onClose, onSuccess }) {
     <AppModal
       isOpen={isOpen}
       onClose={saving ? () => {} : onClose}
-      title="GST Settings"
-      subtitle="Single global GST rate for every service. The customer price already includes GST."
+      title="GST Configuration"
+      subtitle="Choose inclusive v3 or exclusive v4 pricing, and set commission GST plus TCS for v4."
       icon={FaPercent}
       tone="info"
       size="lg"
@@ -132,12 +146,7 @@ export default function GstSettingsModal({ isOpen, onClose, onSuccess }) {
           <Button variant="ghost" onClick={onClose} isDisabled={saving}>
             Cancel
           </Button>
-          <Button
-            colorScheme="teal"
-            onClick={handleSave}
-            isLoading={saving}
-            isDisabled={loading}
-          >
+          <Button colorScheme="teal" onClick={handleSave} isLoading={saving} isDisabled={loading}>
             Save GST
           </Button>
         </HStack>
@@ -152,8 +161,7 @@ export default function GstSettingsModal({ isOpen, onClose, onSuccess }) {
           <Alert status="warning" borderRadius="8px">
             <AlertIcon />
             <Text fontSize="sm" fontWeight="600">
-              Changes apply to new bookings only. Existing bookings keep their
-              snapshotted GST.
+              Changes apply to new bookings only. Existing bookings keep their snapshotted GST.
             </Text>
           </Alert>
 
@@ -165,41 +173,98 @@ export default function GstSettingsModal({ isOpen, onClose, onSuccess }) {
           )}
 
           <FormControl isRequired>
-            <FormLabel fontSize="sm" fontWeight="600">
-              Global GST Percentage
-            </FormLabel>
-            <InputGroup maxW="220px">
-              <Input
-                type="number"
-                min={0}
-                max={28}
-                step="0.01"
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
-                isDisabled={saving}
-                borderRadius="8px"
-              />
-              <InputRightElement pointerEvents="none" color="gray.500" fontSize="sm">
-                %
-              </InputRightElement>
-            </InputGroup>
+            <FormLabel fontSize="sm" fontWeight="600">Pricing model</FormLabel>
+            <Select
+              value={model}
+              onChange={(event) => setModel(event.target.value)}
+              isDisabled={saving}
+              borderRadius="8px"
+            >
+              <option value="inclusive_v3">Inclusive v3 — price already includes GST</option>
+              <option value="exclusive_v4">Exclusive v4 — GST added on top of base</option>
+            </Select>
             <FormHelperText fontSize="xs" color={helperColor}>
-              Inclusive: the service price is the customer-facing total. GST is
-              extracted from it, never added on top.
+              v4 requires every technician to have a verified GSTIN.
             </FormHelperText>
           </FormControl>
 
-          <Text fontSize="sm" color={helperColor}>
-            Current saved rate: <b>{current}%</b>
-          </Text>
+          <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={4}>
+            <FormControl isRequired>
+              <FormLabel fontSize="sm" fontWeight="600">GST percentage</FormLabel>
+              <InputGroup>
+                <Input
+                  type="number"
+                  min={0}
+                  max={28}
+                  step="0.01"
+                  value={rate}
+                  onChange={(event) => setRate(event.target.value)}
+                  isDisabled={saving}
+                  borderRadius="8px"
+                />
+                <InputRightElement pointerEvents="none" color="gray.500" fontSize="sm">
+                  %
+                </InputRightElement>
+              </InputGroup>
+            </FormControl>
+
+            <FormControl isRequired>
+              <FormLabel fontSize="sm" fontWeight="600">Commission GST</FormLabel>
+              <InputGroup>
+                <Input
+                  type="number"
+                  min={0}
+                  max={28}
+                  step="0.01"
+                  value={commissionGst}
+                  onChange={(event) => setCommissionGst(event.target.value)}
+                  isDisabled={saving || !exclusive}
+                  borderRadius="8px"
+                />
+                <InputRightElement pointerEvents="none" color="gray.500" fontSize="sm">
+                  %
+                </InputRightElement>
+              </InputGroup>
+            </FormControl>
+
+            <FormControl isRequired>
+              <FormLabel fontSize="sm" fontWeight="600">TCS percentage</FormLabel>
+              <InputGroup>
+                <Input
+                  type="number"
+                  min={0}
+                  max={10}
+                  step="0.01"
+                  value={tcsPercentage}
+                  onChange={(event) => setTcsPercentage(event.target.value)}
+                  isDisabled={saving || !exclusive || !tcsEnabled}
+                  borderRadius="8px"
+                />
+                <InputRightElement pointerEvents="none" color="gray.500" fontSize="sm">
+                  %
+                </InputRightElement>
+              </InputGroup>
+            </FormControl>
+
+            <FormControl display="flex" alignItems="center" pt={{ base: 0, sm: 8 }}>
+              <Checkbox
+                isChecked={tcsEnabled}
+                onChange={(event) => setTcsEnabled(event.target.checked)}
+                isDisabled={saving || !exclusive}
+                fontSize="sm"
+              >
+                Withhold TCS from payout
+              </Checkbox>
+            </FormControl>
+          </SimpleGrid>
 
           {example && (
             <Alert status="info" borderRadius="8px">
               <AlertIcon />
               <Text fontSize="sm">
-                Example at {value}%: a ₹{example.price.toFixed(0)} customer price
-                contains ₹{example.gst.toFixed(2)} GST and ₹
-                {example.base.toFixed(2)} ex-GST base.
+                {exclusive
+                  ? `At ${rate}%: ₹${example.base.toFixed(0)} base + ₹${example.gst.toFixed(2)} GST = ₹${example.total.toFixed(2)} customer total.`
+                  : `At ${rate}%: ₹${example.total.toFixed(0)} customer price contains ₹${example.gst.toFixed(2)} GST and ₹${example.base.toFixed(2)} ex-GST base.`}
               </Text>
             </Alert>
           )}

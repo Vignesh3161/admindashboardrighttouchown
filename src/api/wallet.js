@@ -16,6 +16,9 @@ export const approveWithdrawal = (id, body) =>
 export const rejectWithdrawal = (id, body) =>
   handle(apiClient.put(`/admin/wallet/withdrawal/${id}/reject`, body));
 
+export const cancelWithdrawal = (id, body) =>
+  handle(apiClient.put(`/admin/wallet/withdrawal/${id}/cancel`, body));
+
 export const payWithdrawal = (id, body) =>
   handle(apiClient.put(`/admin/wallet/withdrawal/${id}/pay`, body));
 
@@ -42,9 +45,33 @@ export const resolveManualReviewPayout = (id, body) =>
 export const getWithdrawals = (params) =>
   handle(apiClient.get("/admin/wallet/withdrawals", { params }));
 
+export const getWalletTransactions = (params) =>
+  handle(apiClient.get("/admin/wallet/transactions", { params }));
+
+export const exportWalletTransactions = (params) =>
+  handle(apiClient.get("/admin/wallet/transactions/export", { params }));
+
 // Technician Specific Wallet Overview
 export const getTechnicianWalletOverview = (technicianId) =>
   handle(apiClient.get(`/admin/wallet/technician/${technicianId}`));
+
+// Structured Penalties & Deductions
+export const createTechnicianPenalty = (technicianId, body) =>
+  handle(apiClient.post(`/admin/wallet/technician/${technicianId}/penalties`, body));
+
+export const getTechnicianPenalties = (technicianId, params = {}) =>
+  handle(apiClient.get(`/admin/wallet/technician/${technicianId}/penalties`, { params }));
+
+// Payout Receipt Screenshot Upload (multipart FormData field: receipt)
+export const uploadPayoutReceipt = (file) => {
+  const form = new FormData();
+  form.append("receipt", file);
+  return handle(
+    apiClient.post("/admin/wallet/withdrawal/upload-receipt", form, {
+      headers: { "Content-Type": "multipart/form-data" },
+    })
+  );
+};
 
 // Withdrawal detail + receipt (Postman folder 12)
 export const getWithdrawalDetails = (id) =>

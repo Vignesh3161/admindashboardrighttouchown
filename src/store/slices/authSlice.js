@@ -24,9 +24,13 @@ import {
 } from "views/utils/tokenRefresh";
 import {
   PRIVILEGED_ROLES,
+  getAdminAssignedDistricts,
+  getAdminAssignedDistrictIds,
+  hasActionPermission,
   isAdminRole,
   isOwnerRole,
   isPrivilegedRole,
+  normalizeAdminPermissions,
   normalizeRole,
 } from "config/accessPolicy";
 import { resolveApiBaseUrl } from "config/apiConfig";
@@ -60,7 +64,19 @@ export const loginOwner = createAsyncThunk(
         });
       }
       const userId = res.data.result.userId || res.data.result.id || res.data.result._id || "";
-      const user = { identifier: cleanIdentifier, role, id: userId, userId };
+      const assignedDistricts = Array.isArray(res.data.result.assignedDistricts)
+        ? res.data.result.assignedDistricts
+        : [];
+      const adminPermissions = isAdminRole(role)
+        ? normalizeAdminPermissions(res.data.result.adminPermissions)
+        : undefined;
+      const user = {
+        identifier: cleanIdentifier,
+        role,
+        id: userId,
+        userId,
+        ...(isAdminRole(role) ? { assignedDistricts, adminPermissions } : {}),
+      };
       // A login without a refresh token must not inherit the previous
       // account's rotating token from storage.
       if (!refreshToken) clearAuth();
@@ -175,7 +191,26 @@ export const verifySession = createAsyncThunk(
       const storedUser = getUser() || {};
       const userId =
         profile.userId || profile.id || profile._id || storedUser.id || storedUser.userId || "";
-      const user = { ...storedUser, ...profile, role, id: userId, userId };
+      const assignedDistricts = Array.isArray(profile.assignedDistricts)
+        ? profile.assignedDistricts
+        : Array.isArray(storedUser.assignedDistricts)
+        ? storedUser.assignedDistricts
+        : [];
+      const rawPerms =
+        profile.adminPermissions !== undefined
+          ? profile.adminPermissions
+          : storedUser.adminPermissions;
+      const adminPermissions = isAdminRole(role)
+        ? normalizeAdminPermissions(rawPerms)
+        : undefined;
+      const user = {
+        ...storedUser,
+        ...profile,
+        role,
+        id: userId,
+        userId,
+        ...(isAdminRole(role) ? { assignedDistricts, adminPermissions } : {}),
+      };
       setAuth(token, user, getRefreshToken());
       return { token, user, role };
     } catch (err) {
@@ -399,5 +434,14 @@ export const selectIsAdmin = (state) =>
   state.auth.isAuthenticated && isAdminRole(state.auth.role);
 export const selectIsPrivileged = (state) =>
   state.auth.isAuthenticated && isPrivilegedRole(state.auth.role);
+export const selectAssignedDistricts = (state) =>
+  getAdminAssignedDistricts(state.auth.user);
+export const selectAssignedDistrictIds = (state) =>
+  getAdminAssignedDistrictIds(state.auth.user);
+export const selectAdminPermissions = (state) =>
+  state.auth.user?.adminPermissions || null;
+export const selectHasActionPermission = (moduleKey, actionKey) => (state) =>
+  state.auth.isAuthenticated &&
+  hasActionPermission(state.auth.user, moduleKey, actionKey);
 
 export default authSlice.reducer;

@@ -52,6 +52,68 @@ import {
   computeServiceEditorPreview,
 } from "./servicePricingPreview";
 
+const formatInr = (value) =>
+  `₹${Number(value || 0).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
+const PreviewMetric = ({ label, value, helper, tone = "gray" }) => (
+  <Box
+    p={3}
+    bg="white"
+    borderRadius="10px"
+    border="1px solid"
+    borderColor={`${tone}.100`}
+  >
+    <Text fontSize="3xs" fontWeight="700" color={`${tone}.600`} textTransform="uppercase">
+      {label}
+    </Text>
+    <Text fontSize="lg" fontWeight="800" color={`${tone}.900`} mt={0.5}>
+      {value}
+    </Text>
+    {helper && (
+      <Text fontSize="3xs" color={`${tone}.600`} mt={0.5}>
+        {helper}
+      </Text>
+    )}
+  </Box>
+);
+
+const PreviewLine = ({ label, value, helper, strong = false, tone = "gray" }) => (
+  <HStack
+    justify="space-between"
+    align="start"
+    spacing={3}
+    py={1.5}
+    borderBottomWidth={strong ? 0 : "1px"}
+    borderColor="gray.100"
+  >
+    <Box>
+      <Text
+        fontSize="xs"
+        fontWeight={strong ? "700" : "500"}
+        color={strong ? "gray.800" : "gray.600"}
+      >
+        {label}
+      </Text>
+      {helper && (
+        <Text fontSize="3xs" color="gray.500">
+          {helper}
+        </Text>
+      )}
+    </Box>
+    <Text
+      fontSize="sm"
+      fontWeight={strong ? "800" : "600"}
+      color={`${tone}.700`}
+      whiteSpace="nowrap"
+    >
+      {value}
+    </Text>
+  </HStack>
+);
+
 /**
  * CategoryServiceEditor Component
  * Decomposed, modernized editor for Categories and Services featuring:
@@ -86,7 +148,12 @@ export default function CategoryServiceEditor(props) {
     setDeletedImages,
     handleSubmitService,
     gstPercentage = 0,
+    gstModel = "exclusive_v4",
+    commissionGstPercentage = 0,
+    tcsPercentage = 0,
+    tcsEnabled = false,
     setGstPercentage,
+    onGstConfigChange,
     formError = null,
     fieldErrors = null,
     onClearError,
@@ -164,22 +231,40 @@ export default function CategoryServiceEditor(props) {
   };
 
   // Customer price is GST-INCLUSIVE and reflects catalog discount (`sellingPrice`).
-  // Commission and technician payout are computed on the post-discount ex-GST base,
-  // matching Cart, Booking snapshot, and Payment calculations 1:1.
+  // In v4 the entered serviceCost is the ex-GST base and GST is added on top;
+  // in legacy v3 GST is extracted from the entered price. Commission and payout
+  // are always computed on the post-discount ex-GST base, matching Cart, Booking
+  // snapshot, and Payment calculations 1:1.
   const {
-    mrpPrice,
+    mrpWithGst,
     discountPct,
-    sellingPrice,
+    discountAmountGross,
     commission,
+    commissionAmount,
+    commissionGstPercentage: commissionGstRate,
+    commissionGstAmount,
+    tcsPercentage: tcsRate,
+    tcsEnabled: tcsOn,
+    tcsAmount,
     gstRate,
+    exclusive,
     inclusiveBase,
     gstIncludedAmount,
-    calculatedTechPayout,
+    gstAmount,
+    customerPrice,
+    technicianPayout,
+    technicianNetAfterGst,
+    platformNetRevenue,
+    platformCashRetained,
   } = computeServiceEditorPreview({
     serviceCost: newService?.serviceCost,
     serviceDiscountPercentage: newService?.serviceDiscountPercentage,
     commissionPercentage: newService?.commissionPercentage,
     gstPercentage,
+    gstModel,
+    commissionGstPercentage,
+    tcsPercentage,
+    tcsEnabled,
   });
 
   return (
@@ -188,8 +273,14 @@ export default function CategoryServiceEditor(props) {
       <GstSettingsModal
         isOpen={isGstModalOpen}
         onClose={() => setIsGstModalOpen(false)}
-        onSuccess={(rate) => {
-          if (setGstPercentage) setGstPercentage(rate);
+        onSuccess={(result) => {
+          if (onGstConfigChange) {
+            onGstConfigChange(result);
+            return;
+          }
+          if (setGstPercentage && typeof result === "number") {
+            setGstPercentage(result);
+          }
         }}
       />
 
@@ -475,7 +566,7 @@ export default function CategoryServiceEditor(props) {
                 <SimpleGrid columns={{ base: 1, md: 3 }} spacing={4}>
                   <FormControl isRequired>
                     <FormLabel fontSize="xs" fontWeight="600" color="gray.700">
-                      Customer Price (incl. GST)
+                      {exclusive ? "Base Price (excl. GST)" : "Customer Price (incl. GST)"}
                     </FormLabel>
                     <InputGroup size="md">
                       <InputLeftElement pointerEvents="none" color="gray.500" fontSize="sm">
@@ -566,50 +657,157 @@ export default function CategoryServiceEditor(props) {
                   </FormControl>
                 </SimpleGrid>
 
-                {/* Customer card selling price preview (full admin price after discount) */}
-                <Box p={3} bg="purple.50" borderRadius="8px" border="1px solid" borderColor="purple.100">
-                  <Text fontSize="2xs" fontWeight="600" color="purple.800" textTransform="uppercase">
-                    Customer Card Price (After Discount)
-                  </Text>
-                  <Text fontSize="sm" fontWeight="700" color="purple.900" mt={0.5}>
-                    Customer pays ₹{sellingPrice.toFixed(2)} (MRP ₹{mrpPrice.toFixed(2)}
-                    {discountPct > 0 ? ` · ${discountPct}% off` : ""})
-                  </Text>
-                  <Text fontSize="2xs" color="purple.600" mt={0.5}>
-                    Shown in full on Service Card; split into ex-GST base + GST only in Cart &amp; Checkout.
-                  </Text>
-                </Box>
-
-                {/* Global inclusive GST — read-only; managed from one owner setting. */}
-                <Box p={3} bg="blue.50" borderRadius="8px" border="1px solid" borderColor="blue.100">
-                  <HStack justify="space-between" align="flex-start" spacing={4}>
+                <Box
+                  p={{ base: 4, md: 5 }}
+                  bg={exclusive ? "purple.50" : "blue.50"}
+                  borderRadius="14px"
+                  border="1px solid"
+                  borderColor={exclusive ? "purple.100" : "blue.100"}
+                >
+                  <HStack justify="space-between" align="flex-start" spacing={3} flexWrap="wrap">
                     <Box>
-                      <Text fontSize="2xs" fontWeight="600" color="blue.800" textTransform="uppercase">
-                        GST (Global, Included)
-                      </Text>
-                      <Text fontSize="sm" fontWeight="700" color="blue.900" mt={0.5}>
-                        {gstRate}% · GST included ₹{gstIncludedAmount.toFixed(2)} in the customer price
-                      </Text>
-                      <Text fontSize="2xs" color="blue.600" mt={0.5}>
-                        {gstRate > 0
-                          ? `Ex-GST base ₹${inclusiveBase.toFixed(2)} · never added on top`
-                          : "No GST configured yet. Set it in GST Settings."}
+                      <HStack spacing={2} flexWrap="wrap">
+                        <Text
+                          fontSize="sm"
+                          fontWeight="800"
+                          color={exclusive ? "purple.900" : "blue.900"}
+                        >
+                          Pricing Summary
+                        </Text>
+                        <Badge
+                          colorScheme={exclusive ? "purple" : "blue"}
+                          variant="subtle"
+                          fontSize="3xs"
+                        >
+                          {exclusive ? "Exclusive v4" : "Inclusive v3"}
+                        </Badge>
+                      </HStack>
+                      <Text fontSize="2xs" color="gray.600" mt={1}>
+                        Live split of what the customer pays, the technician receives, and the platform earns.
                       </Text>
                     </Box>
                     <Button
                       size="xs"
-                      variant="link"
-                      colorScheme="blue"
+                      variant="outline"
+                      colorScheme={exclusive ? "purple" : "blue"}
                       leftIcon={<FaPercent />}
                       onClick={() => setIsGstModalOpen(true)}
                       flexShrink={0}
                     >
-                      Manage GST
+                      GST settings
                     </Button>
                   </HStack>
+
+                  <SimpleGrid columns={{ base: 1, sm: 2, lg: 4 }} spacing={3} mt={4}>
+                    <PreviewMetric
+                      label="Customer pays"
+                      value={formatInr(customerPrice)}
+                      helper="GST-inclusive service card price"
+                      tone="purple"
+                    />
+                    <PreviewMetric
+                      label="Taxable base"
+                      value={formatInr(inclusiveBase)}
+                      helper={exclusive ? "After discount, before GST" : "Extracted from inclusive price"}
+                      tone="blue"
+                    />
+                    <PreviewMetric
+                      label={`GST (${gstRate}%)`}
+                      value={formatInr(exclusive ? gstAmount : gstIncludedAmount)}
+                      helper={exclusive ? "Added on top" : "Included in price"}
+                      tone="cyan"
+                    />
+                    <PreviewMetric
+                      label="Technician payout"
+                      value={formatInr(technicianPayout)}
+                      helper={exclusive ? "After commission, GST and TCS" : `After ${commission}% commission`}
+                      tone="teal"
+                    />
+                  </SimpleGrid>
+
+                  <Box
+                    mt={4}
+                    bg="white"
+                    borderRadius="10px"
+                    border="1px solid"
+                    borderColor="gray.200"
+                    px={4}
+                    py={2}
+                  >
+                    <PreviewLine
+                      label="MRP (incl. GST)"
+                      value={formatInr(mrpWithGst)}
+                      helper={exclusive ? "Admin base + GST on MRP" : "Customer-facing list price"}
+                    />
+                    {discountPct > 0 && (
+                      <PreviewLine
+                        label={`Discount (${discountPct}%)`}
+                        value={`- ${formatInr(discountAmountGross)}`}
+                        helper="Applied before GST and commission"
+                        tone="green"
+                      />
+                    )}
+                    <PreviewLine label="Taxable base" value={formatInr(inclusiveBase)} />
+                    <PreviewLine
+                      label={exclusive ? `GST added (${gstRate}%)` : `GST included (${gstRate}%)`}
+                      value={formatInr(exclusive ? gstAmount : gstIncludedAmount)}
+                    />
+                    <PreviewLine
+                      label="Customer pays"
+                      value={formatInr(customerPrice)}
+                      strong
+                    />
+                    <PreviewLine
+                      label={`Commission (${commission}%)`}
+                      value={`- ${formatInr(commissionAmount)}`}
+                      helper="Charged on the taxable base, not on GST or tip"
+                    />
+                    {exclusive && (
+                      <>
+                        <PreviewLine
+                          label={`Commission GST (${commissionGstRate}%)`}
+                          value={`- ${formatInr(commissionGstAmount)}`}
+                          helper="Retained by the platform on its commission"
+                        />
+                        <PreviewLine
+                          label={tcsOn ? `TCS withheld (${tcsRate}%)` : "TCS withheld"}
+                          value={`- ${formatInr(tcsAmount)}`}
+                          helper={tcsOn ? "Withheld from the technician payout" : "TCS is currently off"}
+                        />
+                      </>
+                    )}
+                    <PreviewLine
+                      label="Technician receives"
+                      value={formatInr(technicianPayout)}
+                      strong
+                      tone="teal"
+                      helper={
+                        exclusive
+                          ? `After GST remittance: ${formatInr(technicianNetAfterGst)}`
+                          : "Ex-GST payout after commission"
+                      }
+                    />
+                    <PreviewLine
+                      label="Platform commission"
+                      value={formatInr(platformNetRevenue)}
+                    />
+                    {exclusive && (
+                      <PreviewLine
+                        label="Platform cash retained"
+                        value={formatInr(platformCashRetained)}
+                        helper="Commission + commission GST + TCS, before tax remittance"
+                      />
+                    )}
+                  </Box>
+
+                  <Text fontSize="2xs" color="gray.500" mt={3}>
+                    {exclusive
+                      ? "Customer total = base + GST. Technician payout = customer total - commission - commission GST - TCS. Tips are separate and go 100% to the technician."
+                      : "Customer total already includes GST. The technician payout is the ex-GST base minus commission. GST is only split out for display."}
+                  </Text>
                 </Box>
 
-                <SimpleGrid columns={{ base: 1, md: 3 }} spacing={4}>
+                <SimpleGrid columns={{ base: 1, md: 2 }} spacing={4}>
                   <FormControl>
                     <FormLabel fontSize="xs" fontWeight="600" color="gray.700">
                       Customer Discount
@@ -648,18 +846,6 @@ export default function CategoryServiceEditor(props) {
                       </InputRightElement>
                     </InputGroup>
                   </FormControl>
-
-                  <Box p={3} bg="teal.50" borderRadius="8px" border="1px solid" borderColor="teal.100">
-                    <Text fontSize="2xs" fontWeight="600" color="teal.800" textTransform="uppercase">
-                      Calculated Technician Payout
-                    </Text>
-                    <Text fontSize="lg" fontWeight="700" color="teal.900" mt={0.5}>
-                      ₹{calculatedTechPayout.toLocaleString("en-IN")}
-                    </Text>
-                    <Text fontSize="2xs" color="teal.600">
-                      Ex-GST base minus {commission}% commission
-                    </Text>
-                  </Box>
 
                   <FormControl display="flex" alignItems="center" pt={4}>
                     <FormLabel htmlFor="zone-restricted" mb="0" fontSize="xs" fontWeight="600" color="gray.700">

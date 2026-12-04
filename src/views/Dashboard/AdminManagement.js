@@ -90,6 +90,10 @@ import {
   selectUser,
 } from "store/slices/authSlice";
 import {
+  getAdminAssignedDistrictIds,
+  hasActionPermission,
+} from "config/accessPolicy";
+import {
   fetchTechnicians,
   fetchKYCRecords,
   fetchKYCDetail,
@@ -103,6 +107,8 @@ import {
   removeKYC,
 } from "store/slices/techniciansSlice";
 import { useNavigate, useLocation } from "react-router-dom";
+import { ADMIN_TECHNICIAN_EVENT } from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 
 // High-performance index cache for O(1) KYC record lookups
 const kycIndexCache = new WeakMap();
@@ -697,6 +703,14 @@ function AdminManagement() {
   const authUser = useAppSelector(selectUser);
   const userRole = useAppSelector(selectRole);
   const isOwner = isOwnerRole(userRole);
+  const accessSubject = authUser || { role: userRole };
+  const canVerifyKyc = isOwner || hasActionPermission(accessSubject, "technicians", "verify_kyc");
+  const canManageTraining = isOwner || hasActionPermission(accessSubject, "technicians", "manage_training");
+  const canManageWorkStatus = isOwner || hasActionPermission(accessSubject, "technicians", "manage_work_status");
+  const assignedDistrictIds = useMemo(
+    () => getAdminAssignedDistrictIds(authUser),
+    [authUser]
+  );
 
   // Primary data states
   const [adminData, setAdminData] = useState([]);
@@ -924,10 +938,13 @@ function AdminManagement() {
 
   // 2. Fetch Technicians and KYC Data (CRUD page: force fresh reads via
   // shared thunks; parsing/sorting/guards below are unchanged)
-  const fetchData = async () => {
+  const fetchData = async (quiet = false) => {
     if (!currentUser) return;
-    setLoading(true);
-    setTableLoading(true);
+    const isQuiet = quiet === true;
+    if (!isQuiet) {
+      setLoading(true);
+      setTableLoading(true);
+    }
     setError("");
     try {
       const [adminsResult, kycResult, distResult] = await Promise.allSettled([
@@ -953,7 +970,16 @@ function AdminManagement() {
       const distList = distResponse.result || distResponse.data || distResponse.districts || (Array.isArray(distResponse) ? distResponse : []);
 
       if (Array.isArray(distList) && isMountedRef.current) {
-        setMasterDistricts(distList);
+        if (isOwner) {
+          setMasterDistricts(distList);
+        } else {
+          const allowed = new Set(assignedDistrictIds.map(String));
+          setMasterDistricts(
+            allowed.size > 0
+              ? distList.filter((d) => allowed.has(String(d._id || d.id)))
+              : []
+          );
+        }
       }
       if (Array.isArray(kycRecords) && isMountedRef.current) {
         setAllKycRecords(kycRecords);
@@ -1002,6 +1028,14 @@ function AdminManagement() {
       fetchData();
     }
   }, [currentUser]);
+
+  useAdminLiveSync(
+    [ADMIN_TECHNICIAN_EVENT],
+    () => {
+      if (currentUser) fetchData(true);
+    },
+    { debounceMs: 500, enabled: Boolean(currentUser) }
+  );
 
   // Stats calculation - Single O(N) pass with O(1) indexed KYC lookups
   const totalCount = adminData.length;
@@ -1277,10 +1311,10 @@ function AdminManagement() {
 
   // Work Status Toggle
   const handleUpdateWorkStatus = async (tech, workStatus) => {
-    if (!isOwner) {
+    if (!canManageWorkStatus) {
       toast({
-        title: "Owner access required",
-        description: "Only Owner accounts can change technician work status.",
+        title: "Permission required",
+        description: "You do not have permission to change technician work status.",
         status: "warning",
         duration: 3000,
         isClosable: true,
@@ -2313,7 +2347,7 @@ function AdminManagement() {
                         : "orange";
                     const displayLabel = currentStatus.charAt(0).toUpperCase() + currentStatus.slice(1);
 
-                    if (!isOwner) {
+                    if (!canManageWorkStatus) {
                       return (
                         <Flex justify="center" align="center">
                           <StatusBadge
@@ -2428,86 +2462,94 @@ function AdminManagement() {
                               >
                                 View Profile & Governance
                               </MenuItem>
-                              {isOwner && (
-                                <>
-                                  <MenuItem
-                                    icon={<FaMoneyBillWave color="green" />}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      navigate("/owner/technician-payouts");
-                                    }}
-                                  >
-                                    Go to Payouts Console
-                                  </MenuItem>
-                                  <MenuItem
-                                    icon={tech.payoutBlocked ? <FaUnlock color="green" /> : <FaLock color="orange" />}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleTogglePayoutFreeze(tech);
-                                    }}
-                                  >
-                                    {tech.payoutBlocked ? "Unfreeze Payouts" : "Freeze Payouts (Hold)"}
-                                  </MenuItem>
-                                  <Divider />
-                                  <MenuItem
-                                    icon={<FaCheck color="green" />}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleUpdateWorkStatus(tech, "approved");
-                                    }}
-                                  >
-                                    Set Status: Approved
-                                  </MenuItem>
-                                  <MenuItem
-                                    icon={<MdOutlinePending color="orange" />}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleUpdateWorkStatus(tech, "pending");
-                                    }}
-                                  >
-                                    Set Status: Pending
-                                  </MenuItem>
-                                  <MenuItem
-                                    icon={<FaUserSlash color="red" />}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleUpdateWorkStatus(tech, "suspended");
-                                    }}
-                                  >
-                                    Set Status: Suspended
-                                  </MenuItem>
-                                  <Divider />
-                                  <Tooltip
-                                    isDisabled={!hasActiveBalance}
-                                    label={`Cannot delete: Technician has active wallet balance (₹${(balancePaise / 100).toFixed(2)})`}
-                                  >
-                                    <Box>
+                                  {isOwner && (
+                                    <>
                                       <MenuItem
-                                        icon={<FaTrash color="red" />}
-                                        color="red.600"
-                                        isDisabled={hasActiveBalance}
+                                        icon={<FaMoneyBillWave color="green" />}
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          if (hasActiveBalance) {
-                                            toast({
-                                              title: "Deletion Blocked",
-                                              description: `Cannot delete technician with active wallet balance of ₹${(balancePaise / 100).toFixed(2)}. Settle all funds first.`,
-                                              status: "error",
-                                              duration: 4000,
-                                              isClosable: true,
-                                            });
-                                            return;
-                                          }
-                                          setAdminToDelete(tech);
-                                          setIsDeleteDialogOpen(true);
+                                          navigate("/owner/technician-payouts");
                                         }}
                                       >
-                                        Delete Technician
+                                        Go to Payouts Console
                                       </MenuItem>
-                                    </Box>
-                                  </Tooltip>
-                                </>
-                              )}
+                                      <MenuItem
+                                        icon={tech.payoutBlocked ? <FaUnlock color="green" /> : <FaLock color="orange" />}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleTogglePayoutFreeze(tech);
+                                        }}
+                                      >
+                                        {tech.payoutBlocked ? "Unfreeze Payouts" : "Freeze Payouts (Hold)"}
+                                      </MenuItem>
+                                      <Divider />
+                                    </>
+                                  )}
+                                  {canManageWorkStatus && (
+                                    <>
+                                      <MenuItem
+                                        icon={<FaCheck color="green" />}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleUpdateWorkStatus(tech, "approved");
+                                        }}
+                                      >
+                                        Set Status: Approved
+                                      </MenuItem>
+                                      <MenuItem
+                                        icon={<MdOutlinePending color="orange" />}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleUpdateWorkStatus(tech, "pending");
+                                        }}
+                                      >
+                                        Set Status: Pending
+                                      </MenuItem>
+                                      <MenuItem
+                                        icon={<FaUserSlash color="red" />}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleUpdateWorkStatus(tech, "suspended");
+                                        }}
+                                      >
+                                        Set Status: Suspended
+                                      </MenuItem>
+                                    </>
+                                  )}
+                                  {isOwner && (
+                                    <>
+                                      <Divider />
+                                      <Tooltip
+                                        isDisabled={!hasActiveBalance}
+                                        label={`Cannot delete: Technician has active wallet balance (₹${(balancePaise / 100).toFixed(2)})`}
+                                      >
+                                        <Box>
+                                          <MenuItem
+                                            icon={<FaTrash color="red" />}
+                                            color="red.600"
+                                            isDisabled={hasActiveBalance}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              if (hasActiveBalance) {
+                                                toast({
+                                                  title: "Deletion Blocked",
+                                                  description: `Cannot delete technician with active wallet balance of ₹${(balancePaise / 100).toFixed(2)}. Settle all funds first.`,
+                                                  status: "error",
+                                                  duration: 4000,
+                                                  isClosable: true,
+                                                });
+                                                return;
+                                              }
+                                              setAdminToDelete(tech);
+                                              setIsDeleteDialogOpen(true);
+                                            }}
+                                          >
+                                            Delete Technician
+                                          </MenuItem>
+                                        </Box>
+                                      </Tooltip>
+                                    </>
+                                  )}
                             </MenuList>
                           </Portal>
                         </Menu>
@@ -2521,7 +2563,8 @@ function AdminManagement() {
         </Card>
       </Box>
 
-      {/* ORPHANED KYC MAINTENANCE (KYC docs with no linked technician) */}
+      {/* ORPHANED KYC MAINTENANCE (Owner-only) */}
+      {isOwner && (
       <Box px={{ base: 2, md: 4 }} pb={4}>
         <Card bg="white" shadow="lg" borderRadius="16px" border="1px solid" borderColor={customBorderColor}>
           <CardHeader p="16px" pb="8px">
@@ -2599,6 +2642,7 @@ function AdminManagement() {
           )}
         </Card>
       </Box>
+      )}
 
       {/* TECHNICIAN 360° PROFILE & ALL-IN-ONE VERIFICATION SLIDE-OVER DRAWER */}
       <TechnicianDetailsDrawer
@@ -2610,6 +2654,9 @@ function AdminManagement() {
         allKycRecords={allKycRecords}
         masterDistricts={masterDistricts}
         isOwner={isOwner}
+        canManageWorkStatus={canManageWorkStatus}
+        canVerifyKyc={canVerifyKyc}
+        canManageTraining={canManageTraining}
         customColor={customColor}
         getTechnicianName={getTechnicianName}
         getTechnicianImage={getTechnicianImage}

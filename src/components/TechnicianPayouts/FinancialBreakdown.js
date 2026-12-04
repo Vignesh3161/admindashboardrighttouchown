@@ -44,6 +44,9 @@ export default function FinancialBreakdown({
     penaltyDeduction,
     penaltyDeductionPaise,
     penaltyReason,
+    tdsDeducted,
+    tdsDeductedPaise,
+    tdsSection,
     otherDeductions,
     otherDeductionsPaise,
     netPayoutAmount,
@@ -53,11 +56,13 @@ export default function FinancialBreakdown({
   const grossStr = formatInr(requestedAmountPaise, requestedAmount);
   const commStr = formatInr(commissionDeductionPaise, commissionDeduction);
   const penaltyStr = formatInr(penaltyDeductionPaise, penaltyDeduction);
+  const tdsStr = formatInr(tdsDeductedPaise, tdsDeducted);
   const otherStr = formatInr(otherDeductionsPaise, otherDeductions);
   const netStr = formatInr(netPayoutAmountPaise, netPayoutAmount);
 
   const hasCommission = Number(commissionDeductionPaise || commissionDeduction || 0) > 0;
   const hasPenalty = Number(penaltyDeductionPaise || penaltyDeduction || 0) > 0;
+  const hasTds = Number(tdsDeductedPaise || tdsDeducted || 0) > 0;
   const hasOther = Number(otherDeductionsPaise || otherDeductions || 0) > 0;
 
   if (variant === "compact") {
@@ -66,9 +71,15 @@ export default function FinancialBreakdown({
         <Text fontWeight="600" color={isDark ? "gray.200" : "gray.800"}>
           Gross: {grossStr}
         </Text>
-        {(hasCommission || hasPenalty) && (
+        {(hasCommission || hasPenalty || hasTds) && (
           <Text color="gray.500" fontSize="2xs">
-            (Deductions: -{formatInr((commissionDeductionPaise || 0) + (penaltyDeductionPaise || 0))})
+            (Deductions: -
+            {formatInr(
+              (commissionDeductionPaise || 0) +
+                (penaltyDeductionPaise || 0) +
+                (tdsDeductedPaise || 0)
+            )}
+            )
           </Text>
         )}
         <Badge colorScheme="teal" variant="subtle" fontSize="xs" fontWeight="700">
@@ -131,6 +142,20 @@ export default function FinancialBreakdown({
             </HStack>
             <Text fontSize="xs" fontWeight="600" color="red.500">
               -{penaltyStr}
+            </Text>
+          </HStack>
+        )}
+
+        {hasTds && (
+          <HStack justify="space-between" align="center">
+            <HStack spacing={1.5}>
+              <Icon as={FaMinusCircle} color="orange.400" boxSize={3} />
+              <Text fontSize="xs" color="gray.500">
+                TDS Deducted{tdsSection ? ` (Sec ${tdsSection})` : ""}
+              </Text>
+            </HStack>
+            <Text fontSize="xs" fontWeight="600" color="orange.500">
+              -{tdsStr}
             </Text>
           </HStack>
         )}

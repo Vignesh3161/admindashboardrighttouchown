@@ -25,6 +25,7 @@ import {
   Tag,
   TagLabel,
   TagCloseButton,
+  Select,
 } from "@chakra-ui/react";
 import {
   FaSearch,
@@ -64,6 +65,7 @@ import {
   SendMoneyModal,
   TechnicianWalletAdjustmentModal,
   PenaltyPolicyTab,
+  WalletTransactionsTab,
 } from "components/TechnicianPayouts";
 
 import {
@@ -90,6 +92,8 @@ import {
 } from "store/slices/walletSlice";
 import { selectIsOwner, selectRole } from "store/slices/authSlice";
 import { isWalletAdjustmentEnabled } from "config/featureFlags";
+import { ADMIN_FINANCE_EVENT } from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 
 // Status tab definitions mapped to backend withdrawal statuses
 const STATUS_TABS = [
@@ -134,6 +138,10 @@ export default function TechnicianPayouts() {
   // Tab & Filters State
   const [activeTabId, setActiveTabId] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
+  const [originFilter, setOriginFilter] = useState("");
+  const [datePreset, setDatePreset] = useState("");
+  const [minAmount, setMinAmount] = useState("");
+  const [maxAmount, setMaxAmount] = useState("");
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(25);
 
@@ -206,6 +214,18 @@ export default function TechnicianPayouts() {
       if (selectedTechFilter) {
         params.technicianId = selectedTechFilter;
       }
+      if (originFilter) {
+        params.origin = originFilter;
+      }
+      if (datePreset) {
+        params.preset = datePreset;
+      }
+      if (minAmount !== "" && Number.isFinite(Number(minAmount))) {
+        params.minAmount = Number(minAmount);
+      }
+      if (maxAmount !== "" && Number.isFinite(Number(maxAmount))) {
+        params.maxAmount = Number(maxAmount);
+      }
       if (searchTerm.trim()) {
         const term = searchTerm.trim();
         params.search = term;
@@ -251,7 +271,7 @@ export default function TechnicianPayouts() {
     } finally {
       setLoading(false);
     }
-  }, [activeTabId, selectedTechFilter, searchTerm, page, limit, toast]);
+  }, [activeTabId, selectedTechFilter, originFilter, datePreset, minAmount, maxAmount, searchTerm, page, limit, toast]);
 
   // Initial and reactive load
   useEffect(() => {
@@ -261,6 +281,16 @@ export default function TechnicianPayouts() {
   useEffect(() => {
     fetchWithdrawalsList();
   }, [fetchWithdrawalsList]);
+
+  useAdminLiveSync(
+    [ADMIN_FINANCE_EVENT],
+    () => {
+      refreshSummaries();
+      fetchWithdrawalsList();
+      dispatch(fetchTechniciansShared({ force: true }));
+    },
+    { debounceMs: 500 }
+  );
 
   // Handle Tab Click
   const handleTabSelect = (tabId) => {
@@ -272,6 +302,10 @@ export default function TechnicianPayouts() {
   const handleResetFilters = () => {
     setSearchTerm("");
     setSelectedTechFilter("");
+    setOriginFilter("");
+    setDatePreset("");
+    setMinAmount("");
+    setMaxAmount("");
     setPage(1);
   };
 
@@ -596,6 +630,21 @@ export default function TechnicianPayouts() {
               </Badge>
             </HStack>
           </Button>
+          <Button
+            size="sm"
+            borderRadius="10px"
+            variant={consoleMode === "transactions" ? "solid" : "ghost"}
+            colorScheme={consoleMode === "transactions" ? "teal" : "gray"}
+            leftIcon={<FaWallet />}
+            onClick={() => setConsoleMode("transactions")}
+            fontWeight="800"
+            fontSize="xs"
+            px={4}
+          >
+            <HStack spacing={2}>
+              <Text>Transaction Records</Text>
+            </HStack>
+          </Button>
           {isOwner && (
             <Button
               size="sm"
@@ -728,10 +777,82 @@ export default function TechnicianPayouts() {
                           isDark={isDark}
                           width={{ base: "full", sm: "260px" }}
                         />
+
+                        <Select
+                          size="sm"
+                          maxW={{ base: "full", sm: "170px" }}
+                          borderRadius="10px"
+                          value={originFilter}
+                          onChange={(e) => {
+                            setOriginFilter(e.target.value);
+                            setPage(1);
+                          }}
+                          bg={isDark ? "gray.900" : "white"}
+                          fontSize="xs"
+                          fontWeight="600"
+                        >
+                          <option value="">All Sources</option>
+                          <option value="technician_request">Technician Request</option>
+                          <option value="admin_direct">Admin Direct</option>
+                        </Select>
+
+                        <Select
+                          size="sm"
+                          maxW={{ base: "full", sm: "160px" }}
+                          borderRadius="10px"
+                          value={datePreset}
+                          onChange={(e) => {
+                            setDatePreset(e.target.value);
+                            setPage(1);
+                          }}
+                          bg={isDark ? "gray.900" : "white"}
+                          fontSize="xs"
+                          fontWeight="600"
+                        >
+                          <option value="">All Dates</option>
+                          <option value="today">Today</option>
+                          <option value="last7days">Last 7 days</option>
+                          <option value="last30days">Last 30 days</option>
+                          <option value="thismonth">This month</option>
+                          <option value="lastmonth">Last month</option>
+                        </Select>
+
+                        <Input
+                          size="sm"
+                          type="number"
+                          min="0"
+                          placeholder="Min ₹"
+                          value={minAmount}
+                          onChange={(e) => {
+                            setMinAmount(e.target.value);
+                            setPage(1);
+                          }}
+                          maxW={{ base: "full", sm: "110px" }}
+                          borderRadius="10px"
+                          bg={isDark ? "gray.900" : "white"}
+                          fontSize="xs"
+                          fontWeight="600"
+                        />
+                        <Input
+                          size="sm"
+                          type="number"
+                          min="0"
+                          placeholder="Max ₹"
+                          value={maxAmount}
+                          onChange={(e) => {
+                            setMaxAmount(e.target.value);
+                            setPage(1);
+                          }}
+                          maxW={{ base: "full", sm: "110px" }}
+                          borderRadius="10px"
+                          bg={isDark ? "gray.900" : "white"}
+                          fontSize="xs"
+                          fontWeight="600"
+                        />
                       </HStack>
 
                       {/* Reset Filters Button */}
-                      {(searchTerm || selectedTechFilter) && (
+                      {(searchTerm || selectedTechFilter || originFilter || datePreset || minAmount || maxAmount) && (
                         <Button
                           size="xs"
                           variant="ghost"
@@ -746,7 +867,7 @@ export default function TechnicianPayouts() {
                     </Flex>
 
                     {/* Active Filter Chips */}
-                    {(searchTerm || selectedTechFilter) && (
+                    {(searchTerm || selectedTechFilter || originFilter || datePreset || minAmount || maxAmount) && (
                       <HStack spacing={2} flexWrap="wrap" px={1}>
                         <Text fontSize="xs" color="gray.500" fontWeight="600">
                           Active Filters:
@@ -761,6 +882,24 @@ export default function TechnicianPayouts() {
                           <Tag size="sm" borderRadius="full" variant="subtle" colorScheme="blue">
                             <TagLabel>Technician: {selectedTechDisplayName}</TagLabel>
                             <TagCloseButton onClick={() => setSelectedTechFilter("")} />
+                          </Tag>
+                        )}
+                        {originFilter && (
+                          <Tag size="sm" borderRadius="full" variant="subtle" colorScheme="purple">
+                            <TagLabel>Source: {originFilter === "admin_direct" ? "Admin Direct" : "Technician Request"}</TagLabel>
+                            <TagCloseButton onClick={() => setOriginFilter("")} />
+                          </Tag>
+                        )}
+                        {datePreset && (
+                          <Tag size="sm" borderRadius="full" variant="subtle" colorScheme="orange">
+                            <TagLabel>Date: {datePreset}</TagLabel>
+                            <TagCloseButton onClick={() => setDatePreset("")} />
+                          </Tag>
+                        )}
+                        {(minAmount || maxAmount) && (
+                          <Tag size="sm" borderRadius="full" variant="subtle" colorScheme="green">
+                            <TagLabel>Amount: ₹{minAmount || 0} - ₹{maxAmount || "∞"}</TagLabel>
+                            <TagCloseButton onClick={() => { setMinAmount(""); setMaxAmount(""); }} />
                           </Tag>
                         )}
                       </HStack>
@@ -787,6 +926,7 @@ export default function TechnicianPayouts() {
                     onRecordTransfer={(item) => setTargetRecordTransfer(item)}
                     onApprove={(item) => setTargetApprove(item)}
                     onReject={(item) => setTargetReject(item)}
+                    onCancel={(item) => setTargetReject(item)}
                     onViewTechnician={(techId) => setSelectedProfileTechId(techId)}
                     onRevertPaid={(item) => setTargetRevertPaid(item)}
                     onFreezeTechnician={(tech) => setTargetFreezeTech(tech)}
@@ -815,7 +955,16 @@ export default function TechnicianPayouts() {
           />
         )}
 
-        {/* ================= MODE C: PENALTY & POLICY ================= */}
+        {/* ================= MODE C: TRANSACTION RECORDS ================= */}
+        {consoleMode === "transactions" && (
+          <Card {...containerCardStyle}>
+            <CardBody p={{ base: "16px", md: "24px" }}>
+              <WalletTransactionsTab />
+            </CardBody>
+          </Card>
+        )}
+
+        {/* ================= MODE D: PENALTY & POLICY ================= */}
         {consoleMode === "penalty" && isOwner && (
           <PenaltyPolicyTab
             technicians={techniciansList}
@@ -854,6 +1003,7 @@ export default function TechnicianPayouts() {
         onOpenRecordTransfer={(item) => setTargetRecordTransfer(item)}
         onOpenApprove={(item) => setTargetApprove(item)}
         onOpenReject={(item) => setTargetReject(item)}
+        onOpenCancel={(item) => setTargetReject(item)}
         onViewReceipt={(item) => setTargetReceiptId(item.withdrawalId || item._id)}
         onOpenTechnicianProfile={(techId) => setSelectedProfileTechId(techId)}
         onRevertPaid={(item) => setTargetRevertPaid(item)}
@@ -901,6 +1051,7 @@ export default function TechnicianPayouts() {
           isOpen={!!targetReject}
           onClose={() => setTargetReject(null)}
           withdrawal={targetReject}
+          mode="cancel"
           onSuccess={() => {
             fetchWithdrawalsList();
             refreshSummaries();

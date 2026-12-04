@@ -18,6 +18,7 @@ export { default as PenaltyPolicyTab } from "./PenaltyPolicyTab";
 export { default as FreezePayoutModal } from "./FreezePayoutModal";
 export { default as WithdrawalDetailsDrawer } from "./WithdrawalDetailsDrawer";
 export { default as TechnicianPayoutsTable } from "./TechnicianPayoutsTable";
+export { default as WalletTransactionsTab } from "./WalletTransactionsTab";
 
 // Backward compatibility with previous imports
 export { default as PayoutMetricsCards } from "./PayoutSummaryCards";

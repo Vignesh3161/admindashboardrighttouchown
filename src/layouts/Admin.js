@@ -2,6 +2,10 @@
 import {
   useDisclosure,
   Box,
+  Alert,
+  AlertIcon,
+  AlertTitle,
+  AlertDescription,
 } from "@chakra-ui/react";
 import Sidebar, { SidebarResponsive } from "components/Sidebar/Sidebar.js";
 import AdminNavbar from "components/Navbars/AdminNavbar.js";
@@ -16,13 +20,19 @@ import { useAppDispatch, useAppSelector } from "store/hooks";
 import {
   isPrivilegedRole,
   selectAuthInitialized,
+  selectIsAdmin,
   selectIsAuthenticated,
   selectRole,
   selectSessionVerified,
+  selectUser,
   logout,
   verifySession,
 } from "store/slices/authSlice";
-import { canAccessRoute as canAccessRoutePolicy } from "config/accessPolicy";
+import {
+  canAccessRoute as canAccessRoutePolicy,
+  getAdminAssignedDistrictIds,
+  getDefaultLandingPath,
+} from "config/accessPolicy";
 import { clearAuth } from "views/utils/axiosInstance";
 import { useNotificationCoordinator } from "hooks/useNotificationCoordinator";
 import { useAdminSocket } from "hooks/useAdminSocket";
@@ -32,11 +42,19 @@ export default function Dashboard(props) {
   const { ...rest } = props;
   const dispatch = useAppDispatch();
   const userRole = useAppSelector(selectRole);
+  const authUser = useAppSelector(selectUser);
+  const isAdmin = useAppSelector(selectIsAdmin);
   const authInitialized = useAppSelector(selectAuthInitialized);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const sessionVerified = useAppSelector(selectSessionVerified);
   const isLoading = !authInitialized || (isAuthenticated && !sessionVerified);
   const location = useLocation();
+  const hasNoAssignedDistricts =
+    isAdmin && getAdminAssignedDistrictIds(authUser).length === 0;
+  const defaultLandingPath = useMemo(
+    () => getDefaultLandingPath(authUser),
+    [authUser]
+  );
 
   // Desktop sidebar collapse state with localStorage persistence
   const [isCollapsed, setIsCollapsed] = useState(() => {
@@ -93,9 +111,9 @@ export default function Dashboard(props) {
   const canAccessRoute = useCallback(
     (route) => {
       if (!route || route.layout !== "/owner") return false;
-      return canAccessRoutePolicy(userRole, route);
+      return canAccessRoutePolicy(authUser || userRole, route);
     },
-    [userRole]
+    [authUser, userRole]
   );
 
   // Accessible dashboard routes for the current role
@@ -199,6 +217,33 @@ export default function Dashboard(props) {
 
   return (
     <Box minH="100vh" bg="gray.50">
+      <Box
+        as="a"
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          const target = document.getElementById("main-content");
+          if (target) {
+            target.focus();
+            target.scrollIntoView({ behavior: "auto" });
+          }
+        }}
+        position="fixed"
+        top="-48px"
+        left={3}
+        zIndex={2000}
+        bg="#008080"
+        color="white"
+        px={3}
+        py={2}
+        borderRadius="md"
+        fontSize="xs"
+        fontWeight="700"
+        _focus={{ top: 3 }}
+      >
+        Skip to main content
+      </Box>
+
       {/* Mobile Drawer Sidebar */}
       <SidebarResponsive
         isOpen={isSidebarOpen}
@@ -268,12 +313,26 @@ export default function Dashboard(props) {
         {/* Content Container (24px padding, max 1440px) */}
         <Box
           as="main"
+          id="main-content"
+          tabIndex={-1}
+          _focus={{ outline: "none" }}
           w="100%"
           maxW="1440px"
           mx="auto"
           p={{ base: 4, md: 6 }}
           minH="calc(100vh - 64px)"
         >
+          {hasNoAssignedDistricts && (
+            <Alert status="warning" borderRadius="xl" mb={4}>
+              <AlertIcon />
+              <Box>
+                <AlertTitle fontSize="sm">No Operational District Assigned</AlertTitle>
+                <AlertDescription fontSize="xs">
+                  Your Admin account does not have an assigned district yet. Contact the Owner to assign your operational district(s) and screen access.
+                </AlertDescription>
+              </Box>
+            </Alert>
+          )}
           <React.Suspense
             fallback={
               <Box w="100%" py={4}>
@@ -283,7 +342,7 @@ export default function Dashboard(props) {
           >
             <Routes>
               {renderRoutes()}
-              <Route path="/" element={<Navigate to="/owner/dashboard" replace />} />
+              <Route path="/" element={<Navigate to={defaultLandingPath} replace />} />
             </Routes>
           </React.Suspense>
         </Box>

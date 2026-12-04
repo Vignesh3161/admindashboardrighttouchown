@@ -12,7 +12,6 @@ import {
   Th,
   Thead,
   Tr,
-  Spinner,
   Center,
   HStack,
   VStack,
@@ -35,6 +34,7 @@ import { useAppToast, ErrorState } from "components/feedback";
 import StatusBadge from "components/common/StatusBadge";
 import { StatsGridSkeleton, TableSkeleton } from "components/common";
 import { getZoneHealthDashboard } from "api/scheduling";
+import { normalizeZoneHealthDashboard } from "./schedulingFormatters";
 
 export default function ZoneHealthTab() {
   const toast = useAppToast();
@@ -59,7 +59,7 @@ export default function ZoneHealthTab() {
         });
         return;
       }
-      setHealthData(data?.result ?? data?.data ?? data ?? null);
+      setHealthData(normalizeZoneHealthDashboard(data));
     } catch (err) {
       console.error("loadHealth error:", err);
       setLoadError(err);
@@ -90,13 +90,13 @@ export default function ZoneHealthTab() {
           <HStack spacing={2}>
             <Icon as={FaMapMarkedAlt} color="teal.500" />
             <Text fontSize="sm" fontWeight="800">
-              Operational Zone Supply &amp; Demand Health
+              Area Coverage &amp; Technician Supply
             </Text>
           </HStack>
         </Box>
 
         <Button size="sm" variant="outline" leftIcon={<MdRefresh size={16} />} onClick={loadHealth}>
-          Refresh Supply
+          Refresh coverage
         </Button>
       </Flex>
 
@@ -105,10 +105,11 @@ export default function ZoneHealthTab() {
         <Alert status="warning" borderRadius="12px" mb={4} fontSize="xs">
           <AlertIcon />
           <Box>
-            <Text fontWeight="800">Under-Supplied Operational Zones Detected ({underSuppliedCount}):</Text>
+            <Text fontWeight="800">
+              {underSuppliedCount} {underSuppliedCount === 1 ? "area is" : "areas are"} running low on technicians:
+            </Text>
             <Text mt={0.5}>
-              Certain zones have scheduled bookings exceeding verified technician coverage. Ensure technicians have their
-              service base location verified in these areas to prevent customer fulfillment delays.
+              Scheduled bookings in these areas exceed available technicians. Ask technicians to go online or confirm their base locations under Tech locations.
             </Text>
           </Box>
         </Alert>
@@ -148,31 +149,31 @@ export default function ZoneHealthTab() {
           <SimpleGrid columns={{ base: 1, sm: 2, md: 4 }} spacing={3}>
             <Box p={4} bg={isDark ? "gray.800" : "white"} borderRadius="12px" border="1px solid" borderColor={isDark ? "gray.700" : "gray.200"}>
               <Text fontSize="3xs" fontWeight="700" color="gray.500" textTransform="uppercase">
-                Monitored Zones
+                Active Service Areas
               </Text>
               <Text fontSize="2xl" fontWeight="900" mt={1}>
                 {healthData.totalZones ?? zonesList.length}
               </Text>
               <Text fontSize="3xs" color="teal.600" mt={1}>
-                ● Active geofence polygons
+                ● Monitored districts
               </Text>
             </Box>
 
             <Box p={4} bg={isDark ? "gray.800" : "white"} borderRadius="12px" border="1px solid" borderColor={isDark ? "gray.700" : "gray.200"}>
               <Text fontSize="3xs" fontWeight="700" color="gray.500" textTransform="uppercase">
-                Under-Supplied Zones
+                Areas Needing Techs
               </Text>
               <Text fontSize="2xl" fontWeight="900" color={underSuppliedCount > 0 ? "orange.500" : "green.500"} mt={1}>
                 {underSuppliedCount}
               </Text>
               <Text fontSize="3xs" color={underSuppliedCount > 0 ? "orange.600" : "green.600"} mt={1}>
-                {underSuppliedCount > 0 ? "Requires technician supply" : "Optimal supply balance"}
+                {underSuppliedCount > 0 ? "More online technicians needed" : "Good technician coverage"}
               </Text>
             </Box>
 
             <Box p={4} bg={isDark ? "gray.800" : "white"} borderRadius="12px" border="1px solid" borderColor={isDark ? "gray.700" : "gray.200"}>
               <Text fontSize="3xs" fontWeight="700" color="gray.500" textTransform="uppercase">
-                Geo-Engine Reachability
+                Location System
               </Text>
               <HStack spacing={1.5} mt={1}>
                 <Icon as={FaShieldAlt} color="green.500" />
@@ -181,22 +182,51 @@ export default function ZoneHealthTab() {
                 </Text>
               </HStack>
               <Text fontSize="3xs" color="gray.500" mt={1}>
-                Tamil Nadu boundaries live
+                Distance &amp; area matching
               </Text>
             </Box>
 
             <Box p={4} bg={isDark ? "gray.800" : "white"} borderRadius="12px" border="1px solid" borderColor={isDark ? "gray.700" : "gray.200"}>
               <Text fontSize="3xs" fontWeight="700" color="gray.500" textTransform="uppercase">
-                Slot Fulfillment Ratio
+                Active Jobs Assigned
               </Text>
               <Text fontSize="2xl" fontWeight="900" color="teal.600" mt={1}>
-                {healthData.slotFulfillmentRatio ? `${(healthData.slotFulfillmentRatio * 100).toFixed(0)}%` : "100%"}
+                {healthData.slotFulfillmentRatio != null
+                  ? `${Number(healthData.slotFulfillmentRatio) > 1 ? Math.round(Number(healthData.slotFulfillmentRatio)) : Math.round(Number(healthData.slotFulfillmentRatio) * 100)}%`
+                  : "—"}
               </Text>
-              <Text fontSize="3xs" color="teal.600" mt={1}>
-                Slots covered by technician origin
+              <Text fontSize="3xs" color={healthData.slotFulfillmentRatio != null ? "teal.600" : "gray.500"} mt={1}>
+                {healthData.slotFulfillmentRatio != null
+                  ? "Active jobs covered by technicians"
+                  : "No active bookings right now"}
               </Text>
             </Box>
           </SimpleGrid>
+
+          {healthData.systemHealth && Object.keys(healthData.systemHealth).length > 0 && (
+            <SimpleGrid columns={{ base: 2, md: 4 }} spacing={3}>
+              <Box p={3} bg={isDark ? "gray.800" : "gray.50"} borderRadius="10px" border="1px solid" borderColor={isDark ? "gray.700" : "gray.200"}>
+                <Text fontSize="3xs" fontWeight="700" color="gray.500">ACTIVE DISTRICTS</Text>
+                <Text fontSize="lg" fontWeight="800">{healthData.districtHealth?.activeDistricts ?? 0}</Text>
+              </Box>
+              <Box p={3} bg={isDark ? "gray.800" : "gray.50"} borderRadius="10px" border="1px solid" borderColor={isDark ? "gray.700" : "gray.200"}>
+                <Text fontSize="3xs" fontWeight="700" color="gray.500">TECHS WITH OUTDATED GPS</Text>
+                <Text fontSize="lg" fontWeight="800" color={healthData.systemHealth.staleGpsTechnicians > 0 ? "orange.500" : "green.500"}>
+                  {healthData.systemHealth.staleGpsTechnicians ?? 0}
+                </Text>
+              </Box>
+              <Box p={3} bg={isDark ? "gray.800" : "gray.50"} borderRadius="10px" border="1px solid" borderColor={isDark ? "gray.700" : "gray.200"}>
+                <Text fontSize="3xs" fontWeight="700" color="gray.500">ACTIVE SERVICES</Text>
+                <Text fontSize="lg" fontWeight="800">{healthData.systemHealth.totalActiveServices ?? 0}</Text>
+              </Box>
+              <Box p={3} bg={isDark ? "gray.800" : "gray.50"} borderRadius="10px" border="1px solid" borderColor={isDark ? "gray.700" : "gray.200"}>
+                <Text fontSize="3xs" fontWeight="700" color="gray.500">LIVE MAP SYNC</Text>
+                <Text fontSize="sm" fontWeight="800" color={healthData.systemHealth.redisStatus === "CONNECTED" ? "green.500" : "orange.500"}>
+                  {healthData.systemHealth.redisStatus === "CONNECTED" ? "Connected" : healthData.systemHealth.redisStatus || "Unknown"}
+                </Text>
+              </Box>
+            </SimpleGrid>
+          )}
 
           {/* Zones Table */}
           {zonesList.length > 0 && (
@@ -219,15 +249,15 @@ export default function ZoneHealthTab() {
                 <Tbody>
                   {zonesList.map((z, idx) => {
                     const zName = z.name || z.zoneName || z.districtName || `Zone #${idx + 1}`;
-                    const activeTechs = z.activeTechnicians ?? z.techCount ?? z.supply ?? 0;
-                    const scheduledDemand = z.scheduledSlots ?? z.demandCount ?? z.demand ?? 0;
+                    const activeTechs = z.onlineTechs ?? z.totalTechs ?? z.activeTechnicians ?? z.techCount ?? z.supply ?? 0;
+                    const scheduledDemand = z.activeJobs ?? z.scheduledSlots ?? z.demandCount ?? z.demand ?? 0;
                     const isLow =
                       z.isUnderSupplied ||
                       z.supplyStatus === "LOW" ||
                       (scheduledDemand > activeTechs && activeTechs === 0);
 
                     return (
-                      <Tr key={z._id || idx} _hover={{ bg: isDark ? "gray.800" : "gray.50" }}>
+                      <Tr key={z.zoneId || z._id || idx} _hover={{ bg: isDark ? "gray.800" : "gray.50" }}>
                         <Td py={3}>
                           <Text fontSize="xs" fontWeight="700">
                             {zName}

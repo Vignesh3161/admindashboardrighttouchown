@@ -18,6 +18,7 @@ import {
 import AppModal from "components/common/AppModal";
 import { useAppToast } from "components/feedback";
 import { updateNoShowCompensation } from "api/scheduling";
+import { getNoShowClaimInfo } from "./schedulingFormatters";
 
 export default function NoShowCompensationModal({
   isOpen,
@@ -44,15 +45,8 @@ export default function NoShowCompensationModal({
   if (!booking) return null;
 
   const bookingId = booking._id || booking.bookingId || booking.id;
-  const noShowData = booking.customerNoShow || booking.noShow || {};
-  const compensationPaise =
-    noShowData.compensationPaise != null
-      ? Number(noShowData.compensationPaise)
-      : noShowData.amountPaise != null
-      ? Number(noShowData.amountPaise)
-      : noShowData.amount != null
-      ? Number(noShowData.amount) * 100
-      : 0;
+  const claimInfo = getNoShowClaimInfo(booking);
+  const compensationPaise = claimInfo.compensationPaise;
 
   const formattedCompensation = `₹${(compensationPaise / 100).toLocaleString("en-IN", {
     minimumFractionDigits: 2,
@@ -62,7 +56,10 @@ export default function NoShowCompensationModal({
   const techName =
     booking.technician?.name ||
     booking.technicianId?.name ||
-    noShowData.technicianName ||
+    (booking.technicianId?.userId
+      ? `${booking.technicianId.userId.fname || ""} ${booking.technicianId.userId.lname || ""}`.trim()
+      : "") ||
+    booking.technicianSnapshot?.name ||
     "Assigned Technician";
 
   const isApprove = actionType === "approve";

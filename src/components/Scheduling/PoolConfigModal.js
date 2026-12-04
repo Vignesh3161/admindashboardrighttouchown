@@ -29,10 +29,13 @@ import {
 } from "@chakra-ui/react";
 import { useAppToast, FormErrorSummary } from "components/feedback";
 import { getScheduledPoolConfig, updateScheduledPoolConfig } from "api/scheduling";
+import { useAppSelector } from "store/hooks";
+import { selectIsOwner } from "store/slices/authSlice";
 import { unwrapSchedulingPayload } from "./schedulingFormatters";
 
 export default function PoolConfigModal({ isOpen, onClose, onConfigSaved }) {
   const toast = useAppToast();
+  const isOwner = useAppSelector(selectIsOwner);
   const { colorMode } = useColorMode();
   const isDark = colorMode === "dark";
 
@@ -122,11 +125,11 @@ export default function PoolConfigModal({ isOpen, onClose, onConfigSaved }) {
         <ModalHeader pb={2}>
           <HStack spacing={2} mb={1}>
             <Badge colorScheme="teal" borderRadius="md" px={2} py={0.5} fontSize="xs">
-              Runtime Governance
+              Pool Rules
             </Badge>
           </HStack>
           <Text fontSize="md" fontWeight="800" color={isDark ? "white" : "gray.800"}>
-            Scheduled Pool Settings
+            Scheduled Pool Timing Rules
           </Text>
         </ModalHeader>
         <ModalCloseButton top={4} right={4} />
@@ -143,26 +146,35 @@ export default function PoolConfigModal({ isOpen, onClose, onConfigSaved }) {
             <Skeleton h="120px" borderRadius="10px" />
           ) : (
             <Box>
+              {!isOwner && (
+                <Alert status="info" borderRadius="10px" mb={4} fontSize="xs">
+                  <AlertIcon />
+                  <Text>
+                    Read-only view: only an <strong>Owner</strong> can change Scheduled Pool timing rules.
+                  </Text>
+                </Alert>
+              )}
               <FormControl display="flex" alignItems="center" justifyContent="space-between" mb={4}>
                 <Box pr={3}>
                   <FormLabel fontSize="sm" fontWeight="700" mb={0}>
-                    Enable Scheduled Job Pool
+                    Offer future bookings in Technician Pool
                   </FormLabel>
                   <FormHelperText fontSize="2xs" color="gray.500" mt={0.5}>
-                    When active, newly booked forward-dated appointments enter the technician pool immediately.
+                    When turned on, eligible technicians see upcoming scheduled jobs and can claim them in advance.
                   </FormHelperText>
                 </Box>
                 <Switch
                   colorScheme="teal"
                   size="md"
                   isChecked={enabled}
+                  isDisabled={!isOwner}
                   onChange={(e) => setEnabled(e.target.checked)}
                 />
               </FormControl>
 
               <FormControl mb={2}>
                 <FormLabel fontSize="sm" fontWeight="700" mb={1}>
-                  Escalation Lead Time (Minutes):
+                  Flag for admin help before start time (minutes):
                 </FormLabel>
                 <NumberInput
                   size="sm"
@@ -170,6 +182,7 @@ export default function PoolConfigModal({ isOpen, onClose, onConfigSaved }) {
                   max={720}
                   step={15}
                   value={escalationLeadMinutes}
+                  isDisabled={!isOwner}
                   onChange={(_, val) => setEscalationLeadMinutes(val)}
                   borderRadius="8px"
                 >
@@ -180,7 +193,7 @@ export default function PoolConfigModal({ isOpen, onClose, onConfigSaved }) {
                   </NumberInputStepper>
                 </NumberInput>
                 <FormHelperText fontSize="2xs" color="teal.600" fontWeight="600" mt={1}>
-                  Unclaimed jobs automatically escalate to Admin Review {timeDisplay} before appointment.
+                  Unclaimed jobs automatically appear under Needs Admin Attention {timeDisplay} before the appointment.
                 </FormHelperText>
               </FormControl>
             </Box>
@@ -189,18 +202,20 @@ export default function PoolConfigModal({ isOpen, onClose, onConfigSaved }) {
 
         <ModalFooter pt={2}>
           <Button variant="ghost" size="sm" mr={3} onClick={onClose} isDisabled={saving}>
-            Cancel
+            {isOwner ? "Cancel" : "Close"}
           </Button>
-          <Button
-            size="sm"
-            colorScheme="teal"
-            borderRadius="8px"
-            onClick={handleSave}
-            isLoading={saving}
-            isDisabled={loading}
-          >
-            Save Settings
-          </Button>
+          {isOwner && (
+            <Button
+              size="sm"
+              colorScheme="teal"
+              borderRadius="8px"
+              onClick={handleSave}
+              isLoading={saving}
+              isDisabled={loading}
+            >
+              Save Settings
+            </Button>
+          )}
         </ModalFooter>
       </ModalContent>
     </Modal>

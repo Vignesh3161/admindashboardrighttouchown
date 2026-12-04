@@ -80,11 +80,32 @@ export default function GstTab() {
 
   const rate = Number(setting?.gstPercentage ?? 0);
   const safeRate = Number.isFinite(rate) ? rate : 0;
-  const defaultRate = Number(setting?.default ?? 0);
-  const isDefault = safeRate === defaultRate;
+  const currentModel = setting?.gstModel || "inclusive_v3";
+  const exclusive = currentModel === "exclusive_v4";
+  const defaultRate = Number(setting?.defaults?.gstPercentage ?? 0);
+  const defaultModel = setting?.defaults?.gstModel || "inclusive_v3";
+  const commissionGstRate = Number(setting?.commissionGstPercentage ?? 18);
+  const defaultCommissionGstRate = Number(
+    setting?.defaults?.commissionGstPercentage ?? 18
+  );
+  const tcsRate = Number(setting?.tcsPercentage ?? 1);
+  const defaultTcsRate = Number(setting?.defaults?.tcsPercentage ?? 1);
+  const tcsOn = setting?.tcsEnabled !== false;
+  const defaultTcsOn = setting?.defaults?.tcsEnabled !== false;
+  const isDefault =
+    safeRate === defaultRate &&
+    currentModel === defaultModel &&
+    commissionGstRate === defaultCommissionGstRate &&
+    tcsRate === defaultTcsRate &&
+    tcsOn === defaultTcsOn;
 
   const example = (() => {
     if (!Number.isFinite(safeRate) || safeRate <= 0) return null;
+    if (exclusive) {
+      const base = 2000;
+      const gst = Math.round(base * safeRate) / 100;
+      return { base, gst, total: base + gst };
+    }
     const pricePaise = 100000;
     const basePaise = Math.round((pricePaise * 100) / (100 + safeRate));
     return {
@@ -168,7 +189,7 @@ export default function GstTab() {
             <Box>
               <HStack spacing={2}>
                 <Text fontSize="md" fontWeight="800">
-                  Global inclusive GST
+                  Global GST configuration
                 </Text>
                 <Badge
                   colorScheme={isDefault ? "gray" : "teal"}
@@ -179,8 +200,9 @@ export default function GstTab() {
                 </Badge>
               </HStack>
               <Text fontSize="xs" color="gray.500">
-                Single rate applied to every service. The owner-entered price
-                already includes GST.
+                {exclusive
+                  ? "v4 exclusive: owner prices are ex-GST; GST, commission GST and TCS are applied on top."
+                  : "v3 inclusive: the owner-entered price is the customer-facing total."}
               </Text>
             </Box>
           </HStack>
@@ -202,7 +224,7 @@ export default function GstTab() {
               leftIcon={<FaFileInvoiceDollar />}
               onClick={() => setIsEditOpen(true)}
             >
-              Edit GST rate
+              Edit GST settings
             </Button>
             <Button
               size="sm"
@@ -229,10 +251,15 @@ export default function GstTab() {
           </Box>
           <Box p={4} borderRadius="14px" bg={mutedBg} border="1px solid" borderColor={borderColor}>
             <Text fontSize="2xs" color="gray.500" fontWeight="700" textTransform="uppercase">
-              Default rate
+              Pricing model
             </Text>
-            <Text fontSize="3xl" fontWeight="900">
-              {defaultRate}%
+            <Text fontSize="lg" fontWeight="900" mt={1}>
+              {exclusive ? "Exclusive v4" : "Inclusive v3"}
+            </Text>
+            <Text fontSize="2xs" color="gray.500">
+              {exclusive
+                ? `Commission GST ${commissionGstRate}% · TCS ${tcsOn ? `${tcsRate}%` : "off"}`
+                : "Commission GST and TCS apply to exclusive v4 only."}
             </Text>
           </Box>
           <Box p={4} borderRadius="14px" bg={mutedBg} border="1px solid" borderColor={borderColor}>
@@ -252,9 +279,9 @@ export default function GstTab() {
           <Alert status="info" borderRadius="12px" mt={5}>
             <AlertIcon />
             <AlertDescription fontSize="xs">
-              At {safeRate}%, a ₹{example.price.toFixed(0)} customer price
-              contains ₹{example.gst.toFixed(2)} GST and a ₹
-              {example.base.toFixed(2)} ex-GST base.
+              {exclusive
+                ? `At ${safeRate}%: ₹${example.base.toFixed(0)} base + ₹${example.gst.toFixed(2)} GST = ₹${example.total.toFixed(2)} customer total.`
+                : `At ${safeRate}%, a ₹${example.price.toFixed(0)} customer price contains ₹${example.gst.toFixed(2)} GST and a ₹${example.base.toFixed(2)} ex-GST base.`}
             </AlertDescription>
           </Alert>
         )}
@@ -288,7 +315,7 @@ export default function GstTab() {
               <StatLabel fontSize="2xs" color="gray.500">
                 Customer-facing price
               </StatLabel>
-              <StatNumber fontSize="md">Inclusive of GST</StatNumber>
+              <StatNumber fontSize="md">{exclusive ? "Base + GST" : "Inclusive of GST"}</StatNumber>
             </Stat>
           </Box>
           <Box p={3.5} borderRadius="12px" bg={mutedBg}>
@@ -296,7 +323,7 @@ export default function GstTab() {
               <StatLabel fontSize="2xs" color="gray.500">
                 GST treatment
               </StatLabel>
-              <StatNumber fontSize="md">Extracted, not added</StatNumber>
+              <StatNumber fontSize="md">{exclusive ? "Added on top" : "Extracted, not added"}</StatNumber>
             </Stat>
           </Box>
           <Box p={3.5} borderRadius="12px" bg={mutedBg}>
@@ -314,11 +341,7 @@ export default function GstTab() {
         <GstSettingsModal
           isOpen={isEditOpen}
           onClose={() => setIsEditOpen(false)}
-          onSuccess={(savedRate) => {
-            setSetting((prev) => ({
-              ...(prev || {}),
-              gstPercentage: savedRate,
-            }));
+          onSuccess={() => {
             loadSetting();
           }}
         />
@@ -329,7 +352,7 @@ export default function GstTab() {
         onClose={() => setIsResetOpen(false)}
         onConfirm={handleReset}
         title="Reset GST to default?"
-        description={`This sets the global inclusive GST rate back to ${defaultRate}%.`}
+        description={`This resets the GST model, rate, commission GST and TCS to defaults (${defaultModel === "exclusive_v4" ? "exclusive v4" : "inclusive v3"}, ${defaultRate}%).`}
         impactStatement="Only new bookings will use the reset rate. Existing bookings keep their snapshotted GST."
         confirmLabel="Reset GST"
         confirmColorScheme="red"

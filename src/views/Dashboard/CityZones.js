@@ -199,7 +199,9 @@ import {
     resolveCustomerZone,
     checkCustomerServiceAvailability,
   } from "../utils/axiosInstance";
-import { useAppDispatch } from "store/hooks";
+import { useAppDispatch, useAppSelector } from "store/hooks";
+import { selectIsOwner, selectRole, selectUser } from "store/slices/authSlice";
+import { getAdminAssignedDistrictIds, hasActionPermission } from "config/accessPolicy";
 import { fetchCategories, fetchServices } from "store/slices/referenceSlice";
 import { fetchTechnicians as fetchTechniciansShared } from "store/slices/techniciansSlice";
 
@@ -265,6 +267,16 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
     const navigate = useNavigate();
     const textColor = useColorModeValue("gray.800", "white");
     const dispatch = useAppDispatch();
+    const isOwner = useAppSelector(selectIsOwner);
+    const authUser = useAppSelector(selectUser);
+    const userRole = useAppSelector(selectRole);
+    const accessSubject = authUser || { role: userRole };
+    const canManageZones = isOwner || hasActionPermission(accessSubject, "city_zones", "manage_zones");
+    const canManageServiceAvailability = isOwner || hasActionPermission(accessSubject, "city_zones", "manage_service_availability");
+    const canManageDistrictFlags = isOwner || hasActionPermission(accessSubject, "city_zones", "manage_district_flags");
+    const canManageTechCoverage = isOwner || hasActionPermission(accessSubject, "city_zones", "manage_tech_coverage");
+    const assignedDistrictIds = useMemo(() => getAdminAssignedDistrictIds(authUser), [authUser]);
+    const assignedDistrictSet = useMemo(() => new Set(assignedDistrictIds.map(String)), [assignedDistrictIds]);
     const rawToast = useAppToast();
     const toast = useCallback(
       (options) =>
@@ -777,15 +789,24 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
           getAllOperationalCities().catch(() => ({ result: [], data: [], cities: [] })),
         ]);
 
-        const districtsRaw = (districtsData.result || districtsData.districts || districtsData.data || districtsData || []).slice();
+        const districtsRawAll = (districtsData.result || districtsData.districts || districtsData.data || districtsData || []).slice();
+        const districtsRaw = isOwner
+          ? districtsRawAll
+          : districtsRawAll.filter((d) => assignedDistrictSet.has(String(d._id || d.id || "")));
         districtsRaw.sort((a, b) => (a.name || a.city || "").localeCompare(b.name || b.city || ""));
 
-        const zonesRaw = (zonesData.result || zonesData.data || zonesData.zones || zonesData || []).slice();
+        const zonesRawAll = (zonesData.result || zonesData.data || zonesData.zones || zonesData || []).slice();
+        const zonesRaw = isOwner
+          ? zonesRawAll
+          : zonesRawAll.filter((z) => assignedDistrictSet.has(String(resolveZoneDistrictId(z))));
         zonesRaw.sort((a, b) => (a.name || a.zoneCode || "").localeCompare(b.name || b.zoneCode || ""));
 
         const mappingsRaw = mappingsData.result || mappingsData.data || mappingsData.mappings || mappingsData || [];
 
-        const citiesRaw = (citiesData.result || citiesData.data || citiesData.cities || citiesData || []).slice();
+        const citiesRawAll = (citiesData.result || citiesData.data || citiesData.cities || citiesData || []).slice();
+        const citiesRaw = isOwner
+          ? citiesRawAll
+          : citiesRawAll.filter((c) => assignedDistrictSet.has(String(c._id || c.id || "")));
         citiesRaw.sort((a, b) => (a.name || a.city || "").localeCompare(b.name || b.city || ""));
 
         if (!isMountedRef.current) return;
@@ -1790,7 +1811,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
     // Memoized Filtering Logic - supports created operational districts & all 38 TN revenue districts
     const filteredDistricts = useMemo(() => {
       const search = searchTerm.toLowerCase();
-      const sourceList = districtFilter === "all_tn" ? allMergedDistricts : createdDistrictsList;
+      const sourceList = isOwner && districtFilter === "all_tn" ? allMergedDistricts : createdDistrictsList;
       return sourceList.filter((d) => {
         const matchesSearch =
           (d.name || "").toLowerCase().includes(search) ||
@@ -3672,6 +3693,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
     };
 
     const handleDeleteZonePrompt = (zone) => {
+      if (!isOwner) return;
       setItemToDelete(zone);
       setDeleteType("zone");
       setIsDeleteDialogOpen(true);
@@ -3750,6 +3772,11 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
 
     const handleConfirmDelete = async () => {
       if (!itemToDelete) return;
+      if (!isOwner) {
+        setIsDeleteDialogOpen(false);
+        setItemToDelete(null);
+        return;
+      }
       try {
         setDeleteLoading(true);
         if (deleteType === "zone") {
@@ -4790,7 +4817,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                 </Box>
 
                 <HStack spacing={2} flexWrap="wrap">
-                  {activeTab === 0 && (
+                  {isOwner && activeTab === 0 && (
                     <Button
                       size="sm"
                       variant="brand"
@@ -4804,7 +4831,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                       Add District
                     </Button>
                   )}
-                  {activeTab === 1 && (
+                  {canManageZones && activeTab === 1 && (
                     <Button
                       size="sm"
                       variant="brand"
@@ -5089,39 +5116,41 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                             </Box>
                           </Grid>
 
-                          <HStack spacing={3} justify="center">
-                            <Button
-                              size="md"
-                              variant="brand"
-                              borderRadius="10px"
-                              px={6}
-                              py={2.5}
-                              fontSize="sm"
-                              fontWeight="700"
-                              onClick={() => handleOpenCreateDistrictModal()}
-                              boxShadow="0 4px 14px rgba(0, 128, 128, 0.3)"
-                              _hover={{ transform: "translateY(-1px)", boxShadow: "0 6px 20px rgba(0, 128, 128, 0.4)" }}
-                              _active={{ transform: "translateY(0)" }}
-                            >
-                              Add Operational District
-                            </Button>
-                            <Button
-                              size="md"
-                              variant="outline"
-                              borderRadius="10px"
-                              px={5}
-                              py={2.5}
-                              fontSize="sm"
-                              fontWeight="600"
-                              leftIcon={<MdPublic />}
-                              onClick={() => handleBulkToggleAllDistricts(true)}
-                              borderColor="teal.300"
-                              color="teal.700"
-                              _hover={{ bg: "teal.50", borderColor: "teal.400" }}
-                            >
-                              Add All 38 Districts
-                            </Button>
-                          </HStack>
+                          {isOwner && (
+                            <HStack spacing={3} justify="center">
+                              <Button
+                                size="md"
+                                variant="brand"
+                                borderRadius="10px"
+                                px={6}
+                                py={2.5}
+                                fontSize="sm"
+                                fontWeight="700"
+                                onClick={() => handleOpenCreateDistrictModal()}
+                                boxShadow="0 4px 14px rgba(0, 128, 128, 0.3)"
+                                _hover={{ transform: "translateY(-1px)", boxShadow: "0 6px 20px rgba(0, 128, 128, 0.4)" }}
+                                _active={{ transform: "translateY(0)" }}
+                              >
+                                Add Operational District
+                              </Button>
+                              <Button
+                                size="md"
+                                variant="outline"
+                                borderRadius="10px"
+                                px={5}
+                                py={2.5}
+                                fontSize="sm"
+                                fontWeight="600"
+                                leftIcon={<MdPublic />}
+                                onClick={() => handleBulkToggleAllDistricts(true)}
+                                borderColor="teal.300"
+                                color="teal.700"
+                                _hover={{ bg: "teal.50", borderColor: "teal.400" }}
+                              >
+                                Add All 38 Districts
+                              </Button>
+                            </HStack>
+                          )}
                         </Box>
                       </Box>
                     ) : (
@@ -5178,6 +5207,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                                         size="sm"
                                         colorScheme="teal"
                                         isChecked={isActive}
+                                        isDisabled={!canManageDistrictFlags}
                                         onChange={() => handleToggleDistrictActive(dist)}
                                       />
                                       <Badge colorScheme={isActive ? "green" : "gray"} fontSize="11px" borderRadius="full" px={2.5}>
@@ -5194,46 +5224,52 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                                   </Td>
                                   <Td py={3} textAlign="right">
                                     <HStack spacing={1.5} justify="flex-end">
-                                      <Tooltip label={`Add Micro-Zone to ${dist.name}`}>
-                                        <Button
-                                          size="xs"
-                                          colorScheme="teal"
-                                          variant="solid"
-                                          borderRadius="6px"
-                                          onClick={() => handleOpenCreateZone(dist._id || dist.name)}
-                                          fontSize="10px"
-                                          fontWeight="700"
-                                          px={2.5}
-                                          mr={1}
-                                        >
-                                          Add Zone
-                                        </Button>
-                                      </Tooltip>
+                                      {canManageZones && (
+                                        <Tooltip label={`Add Micro-Zone to ${dist.name}`}>
+                                          <Button
+                                            size="xs"
+                                            colorScheme="teal"
+                                            variant="solid"
+                                            borderRadius="6px"
+                                            onClick={() => handleOpenCreateZone(dist._id || dist.name)}
+                                            fontSize="10px"
+                                            fontWeight="700"
+                                            px={2.5}
+                                            mr={1}
+                                          >
+                                            Add Zone
+                                          </Button>
+                                        </Tooltip>
+                                      )}
 
                                       {dist.isConfigured ? (
                                         <>
-                                          <Tooltip label="Edit District">
-                                            <IconButton
-                                              size="xs"
-                                              icon={<MdEdit />}
-                                              colorScheme="teal"
-                                              variant="ghost"
-                                              aria-label="Edit District"
-                                              onClick={() => handleOpenEditDistrict(dist.backendRecord || dist)}
-                                            />
-                                          </Tooltip>
-                                          <Tooltip label="Delete District">
-                                            <IconButton
-                                              size="xs"
-                                              icon={<MdDelete />}
-                                              colorScheme="red"
-                                              variant="ghost"
-                                              aria-label="Delete District"
-                                              onClick={() => handleDeleteDistrictPrompt(dist.backendRecord || dist)}
-                                            />
-                                          </Tooltip>
+                                          {canManageZones && (
+                                            <Tooltip label="Edit District">
+                                              <IconButton
+                                                size="xs"
+                                                icon={<MdEdit />}
+                                                colorScheme="teal"
+                                                variant="ghost"
+                                                aria-label="Edit District"
+                                                onClick={() => handleOpenEditDistrict(dist.backendRecord || dist)}
+                                              />
+                                            </Tooltip>
+                                          )}
+                                          {isOwner && (
+                                            <Tooltip label="Delete District">
+                                              <IconButton
+                                                size="xs"
+                                                icon={<MdDelete />}
+                                                colorScheme="red"
+                                                variant="ghost"
+                                                aria-label="Delete District"
+                                                onClick={() => handleDeleteDistrictPrompt(dist.backendRecord || dist)}
+                                              />
+                                            </Tooltip>
+                                          )}
                                         </>
-                                      ) : (
+                                      ) : isOwner ? (
                                         <Tooltip label="Configure District Details">
                                           <Button
                                             size="xs"
@@ -5245,7 +5281,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                                             Configure
                                           </Button>
                                         </Tooltip>
-                                      )}
+                                      ) : null}
                                     </HStack>
                                   </Td>
                                 </Tr>
@@ -5378,7 +5414,9 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                                           size="sm"
                                           colorScheme="teal"
                                           isChecked={isZoneActive}
+                                          isDisabled={!canManageZones}
                                           onChange={async () => {
+                                            if (!canManageZones) return;
                                             const nextActive = !isZoneActive;
                                             // Instant optimistic UI update
                                             setZones((prev) =>
@@ -5402,26 +5440,28 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                                         />
                                       </Td>
                                       <Td py={3} textAlign="center">
-                                        <HStack spacing={2} justify="center">
-                                          <Button
-                                            size="xs"
-                                            colorScheme="green"
-                                            variant="outline"
-                                            borderRadius="6px"
-                                            onClick={() => handleToggleZoneServicesBulk(zone, true)}
-                                          >
-                                            Enable All
-                                          </Button>
-                                          <Button
-                                            size="xs"
-                                            colorScheme="red"
-                                            variant="outline"
-                                            borderRadius="6px"
-                                            onClick={() => handleToggleZoneServicesBulk(zone, false)}
-                                          >
-                                            Disable All
-                                          </Button>
-                                        </HStack>
+                                        {canManageServiceAvailability ? (
+                                          <HStack spacing={2} justify="center">
+                                            <Button
+                                              size="xs"
+                                              colorScheme="green"
+                                              variant="outline"
+                                              borderRadius="6px"
+                                              onClick={() => handleToggleZoneServicesBulk(zone, true)}
+                                            >
+                                              Enable All
+                                            </Button>
+                                            <Button
+                                              size="xs"
+                                              colorScheme="red"
+                                              variant="outline"
+                                              borderRadius="6px"
+                                              onClick={() => handleToggleZoneServicesBulk(zone, false)}
+                                            >
+                                              Disable All
+                                            </Button>
+                                          </HStack>
+                                        ) : null}
                                         <Text fontSize="10px" color="gray.500" mt={1}>
                                           {enabledServiceCount} of {services.length} services enabled
                                         </Text>
@@ -5433,26 +5473,30 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                                       </Td>
                                       <Td py={3} textAlign="right">
                                         <HStack spacing={1} justify="flex-end">
-                                          <Tooltip label="Edit Zone">
-                                            <IconButton
-                                              size="xs"
-                                              icon={<MdEdit />}
-                                              colorScheme="purple"
-                                              variant="ghost"
-                                              aria-label="Edit Zone"
-                                              onClick={() => handleOpenEditZone(zone)}
-                                            />
-                                          </Tooltip>
-                                          <Tooltip label="Delete Zone">
-                                            <IconButton
-                                              size="xs"
-                                              icon={<MdDelete />}
-                                              colorScheme="red"
-                                              variant="ghost"
-                                              aria-label="Delete Zone"
-                                              onClick={() => handleDeleteZonePrompt(zone)}
-                                            />
-                                          </Tooltip>
+                                          {canManageZones && (
+                                            <Tooltip label="Edit Zone">
+                                              <IconButton
+                                                size="xs"
+                                                icon={<MdEdit />}
+                                                colorScheme="purple"
+                                                variant="ghost"
+                                                aria-label="Edit Zone"
+                                                onClick={() => handleOpenEditZone(zone)}
+                                              />
+                                            </Tooltip>
+                                          )}
+                                          {isOwner && (
+                                            <Tooltip label="Delete Zone">
+                                              <IconButton
+                                                size="xs"
+                                                icon={<MdDelete />}
+                                                colorScheme="red"
+                                                variant="ghost"
+                                                aria-label="Delete Zone"
+                                                onClick={() => handleDeleteZonePrompt(zone)}
+                                              />
+                                            </Tooltip>
+                                          )}
                                         </HStack>
                                       </Td>
                                     </Tr>
@@ -7371,7 +7415,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                                           <Switch
                                             size="sm"
                                             isChecked={isPrimary ? true : p.isEnabled}
-                                            isDisabled={isPrimary}
+                                            isDisabled={isPrimary || !canManageTechCoverage}
                                             colorScheme="teal"
                                             onChange={() => handleTogglePermission(distId, p.isEnabled)}
                                           />
@@ -7478,7 +7522,7 @@ import { fetchTechnicians as fetchTechniciansShared } from "store/slices/technic
                     colorScheme="teal"
                     isChecked={selectedServiceDetail.service.isActive !== false}
                     onChange={handleToggleGlobalServiceDirect}
-                    isDisabled={isTogglingServiceStatus}
+                    isDisabled={isTogglingServiceStatus || !isOwner}
                   />
                 </HStack>
               </Flex>

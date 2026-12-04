@@ -192,6 +192,58 @@ const CODE_COPY = {
     title: "Invalid selection",
     message: "The selected record is not valid. Refresh and try again.",
   },
+  POOL_ALREADY_CLAIMED: {
+    title: "Job already claimed",
+    message: "Another technician or operator just claimed this booking. Refresh the list and select a different job.",
+  },
+  BOOKING_ASSIGNMENT_CONFLICT: {
+    title: "Assignment conflict",
+    message: "This booking's assignment state changed while you were working. Refresh the details and try again.",
+  },
+  TECHNICIAN_SLOT_CONFLICT: {
+    title: "Technician has a slot conflict",
+    message: "The assigned technician already has another booking in that time window. Pick another slot or release the technician back to the pool.",
+  },
+  SLOT_BUSY: {
+    title: "Time slot unavailable",
+    message: "The technician is already booked during this time slot. Choose another technician or time window.",
+  },
+  SLOT_CONFLICT: {
+    title: "Time slot conflict",
+    message: "This booking overlaps an existing scheduled commitment for the selected technician.",
+  },
+  DAILY_SCHEDULED_CAP: {
+    title: "Daily job limit reached",
+    message: "This technician has reached the maximum number of scheduled jobs allowed for that day.",
+  },
+  BOOKING_NOT_TERMINAL: {
+    title: "Booking is still active",
+    message: "Only completed, cancelled, or expired bookings can be archived. Cancel or complete this booking first.",
+  },
+  GPS_REQUIRED: {
+    title: "Live GPS required",
+    message: "This technician does not have a recent live GPS update. Ask them to refresh location in the app or choose another technician.",
+  },
+  TECHNICIAN_OFFLINE: {
+    title: "Technician is offline",
+    message: "This technician is currently offline and cannot receive instant bookings.",
+  },
+  ACTIVE_JOB: {
+    title: "Technician busy on active job",
+    message: "This technician is currently serving another active booking and cannot be assigned right now.",
+  },
+  OUT_OF_RANGE: {
+    title: "Outside service radius",
+    message: "This technician is outside the serviceable distance for the customer's address.",
+  },
+  RADIUS_EXCEEDED: {
+    title: "Service radius exceeded",
+    message: "The customer's location is beyond this technician's configured service radius.",
+  },
+  DISPATCH_LOCKED: {
+    title: "Dispatch in progress",
+    message: "Another assignment update is currently running for this technician. Wait a moment and try again.",
+  },
 };
 
 const TECHNICAL_MESSAGE_PATTERNS = [

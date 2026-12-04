@@ -28,15 +28,18 @@ import {
   MdAccountBalanceWallet,
   MdPayments,
   MdPercent,
+  MdCancel,
   MdReportProblem,
   MdStar,
   MdCardGiftcard,
+  MdShield,
+  MdAdminPanelSettings,
 } from "react-icons/md";
 import FlareLogo from "assets/img/Right_Touch.png";
 import { canAccessPath } from "config/accessPolicy";
 import { useAdminNotificationCounts } from "hooks/useAdminNotificationCounts";
 import { useAppSelector } from "store/hooks";
-import { selectRole } from "store/slices/authSlice";
+import { selectRole, selectUser } from "store/slices/authSlice";
 import SidebarItem from "./SidebarItem";
 import "./Sidebar.css";
 
@@ -71,22 +74,34 @@ const SIDEBAR_GROUPS = [
       { name: "Finance Tracking", path: "/owner/finance-tracking", icon: MdAccountBalanceWallet },
       { name: "Pay to Technician", path: "/owner/technician-payouts", icon: MdPayments },
       { name: "Commission Management", path: "/owner/commission-management", icon: MdPercent },
+      { name: "Cancellation Management", path: "/owner/cancellation-management", icon: MdCancel },
       { name: "Rewards", path: "/owner/rewards", icon: MdCardGiftcard },
     ],
   },
+  {
+    title: "Governance",
+    items: [
+      { name: "Admin Permissions", path: "/owner/permissions", icon: MdAdminPanelSettings },
+      { name: "Credentials", path: "/owner/credentials", icon: MdShield },
+    ],
+  },
 ];
+
+const getVisibleSidebarGroups = (subject) =>
+  SIDEBAR_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => canAccessPath(subject, item.path)),
+  })).filter((group) => group.items.length > 0);
 
 export default function Sidebar({ isCollapsed = false, onToggleCollapse }) {
   const location = useLocation();
   const { counts } = useAdminNotificationCounts();
   const role = useAppSelector(selectRole);
+  const authUser = useAppSelector(selectUser);
+  const subject = authUser || role;
   const visibleGroups = useMemo(
-    () =>
-      SIDEBAR_GROUPS.map((group) => ({
-        ...group,
-        items: group.items.filter((item) => canAccessPath(role, item.path)),
-      })).filter((group) => group.items.length > 0),
-    [role]
+    () => getVisibleSidebarGroups(subject),
+    [subject]
   );
 
   const bg = useColorModeValue("white", "gray.900");
@@ -411,13 +426,11 @@ export function SidebarResponsive({ isOpen = false, onClose = () => {} }) {
   const location = useLocation();
   const { counts } = useAdminNotificationCounts();
   const role = useAppSelector(selectRole);
+  const authUser = useAppSelector(selectUser);
+  const subject = authUser || role;
   const visibleGroups = useMemo(
-    () =>
-      SIDEBAR_GROUPS.map((group) => ({
-        ...group,
-        items: group.items.filter((item) => canAccessPath(role, item.path)),
-      })).filter((group) => group.items.length > 0),
-    [role]
+    () => getVisibleSidebarGroups(subject),
+    [subject]
   );
   const bg = useColorModeValue("white", "gray.900");
   const borderColor = useColorModeValue("#E2E8F0", "gray.800");

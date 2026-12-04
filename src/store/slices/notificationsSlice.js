@@ -172,6 +172,8 @@ const initialState = {
   inboxCountRequestId: null,
   inboxReadRequestId: null,
   lastFetchedInboxAt: 0,
+  // Live Socket.IO connection status
+  socketStatus: "idle",
 };
 
 const notificationsSlice = createSlice({
@@ -194,6 +196,31 @@ const notificationsSlice = createSlice({
         state.counts = { ...DEFAULT_MODULE_COUNTS, ...counts };
         persistCounts(state.counts);
         state.lastFetchedCountsAt = Date.now();
+      }
+    },
+    setSocketStatus(state, action) {
+      state.socketStatus = action.payload || "idle";
+    },
+    pushInboxNotification(state, action) {
+      const item = action.payload;
+      if (!item || typeof item !== "object") return;
+      const itemId = item._id || item.id || item.notificationId;
+      const alreadyExists = itemId
+        ? state.inbox.some((n) => (n._id || n.id) === itemId)
+        : false;
+      if (!alreadyExists) {
+        state.inbox = [
+          {
+            ...item,
+            _id: itemId || `sock-${Date.now()}`,
+            id: itemId || `sock-${Date.now()}`,
+            isRead: Boolean(item.isRead || item.read),
+          },
+          ...state.inbox,
+        ].slice(0, 50);
+        if (!item.isRead && !item.read) {
+          state.unreadCount = (Number(state.unreadCount) || 0) + 1;
+        }
       }
     },
     resetNotifications(state) {
@@ -365,6 +392,7 @@ const notificationsSlice = createSlice({
         state.inboxCountRequestId = null;
         state.inboxReadRequestId = null;
         state.lastFetchedInboxAt = 0;
+        state.socketStatus = "idle";
       })
       .addCase(sessionExpired, (state) => {
         state.counts = { ...DEFAULT_MODULE_COUNTS };
@@ -384,12 +412,18 @@ const notificationsSlice = createSlice({
         state.inboxCountRequestId = null;
         state.inboxReadRequestId = null;
         state.lastFetchedInboxAt = 0;
+        state.socketStatus = "idle";
       });
   },
 });
 
-export const { syncCountsFromStorage, applySocketCounts, resetNotifications } =
-  notificationsSlice.actions;
+export const {
+  syncCountsFromStorage,
+  applySocketCounts,
+  setSocketStatus,
+  pushInboxNotification,
+  resetNotifications,
+} = notificationsSlice.actions;
 
 // Selectors for sidebar badges and navbar display.
 export const selectModuleCounts = (state) => state.notifications.counts;
@@ -406,6 +440,7 @@ export const selectInboxLoading = (state) =>
   state.notifications.inboxStatus === "loading";
 export const selectLastFetchedCountsAt = (state) =>
   state.notifications.lastFetchedCountsAt;
+export const selectSocketStatus = (state) => state.notifications?.socketStatus || "idle";
 
 export { COUNTS_STORAGE_KEY, COUNTS_STALE_AFTER_MS };
 export default notificationsSlice.reducer;

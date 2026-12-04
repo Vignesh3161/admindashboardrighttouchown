@@ -40,7 +40,16 @@ export default function PoolReviewNotesModal({
 
   useEffect(() => {
     if (isOpen && booking) {
-      setReviewStatus(booking?.scheduledPool?.adminReviewStatus || "reviewed");
+      const rawStatus = String(booking?.scheduledPool?.adminReviewStatus || "reviewed").toLowerCase();
+      const mapped =
+        rawStatus === "open" || rawStatus === "reviewed" || rawStatus === "closed"
+          ? rawStatus
+          : rawStatus === "investigating"
+            ? "reviewed"
+            : rawStatus === "dismissed"
+              ? "closed"
+              : "reviewed";
+      setReviewStatus(mapped);
       setReviewNote(booking?.scheduledPool?.reviewNote || "");
     }
   }, [isOpen, booking]);
@@ -51,14 +60,14 @@ export default function PoolReviewNotesModal({
     try {
       setSaving(true);
       const { error: saveError } = await updateScheduledPoolReview(bookingId, {
-        adminReviewStatus: reviewStatus,
-        reviewNote: reviewNote.trim(),
+        status: reviewStatus,
+        note: reviewNote.trim(),
       });
       if (saveError) throw new Error(saveError);
 
       toast({
         title: "Review Notes Saved",
-        description: "Administrative review status and notes updated.",
+        description: "Pool review status and follow-up note updated.",
         status: "success",
         duration: 3000,
         isClosable: true,
@@ -96,11 +105,11 @@ export default function PoolReviewNotesModal({
         <ModalHeader pb={2}>
           <HStack spacing={2} mb={1}>
             <Badge colorScheme="purple" borderRadius="md" px={2} py={0.5} fontSize="xs">
-              Admin Investigation
+              Admin Follow-Up
             </Badge>
           </HStack>
           <Text fontSize="md" fontWeight="800" color={isDark ? "white" : "gray.800"}>
-            Review Status &amp; Notes
+            Follow-Up Status &amp; Note
           </Text>
         </ModalHeader>
         <ModalCloseButton top={4} right={4} />
@@ -108,13 +117,14 @@ export default function PoolReviewNotesModal({
         <ModalBody pt={1} pb={4}>
           <Box mb={3}>
             <Text fontSize="xs" color="gray.500">
-              Booking: <strong>{serviceName}</strong> ({bookingId})
+              Booking: <strong>{serviceName}</strong>{" "}
+              {bookingId ? `(#${String(bookingId).slice(-6).toUpperCase()})` : ""}
             </Text>
           </Box>
 
           <FormControl mb={4}>
             <FormLabel fontSize="xs" fontWeight="700">
-              Investigation Status:
+              Follow-Up Status:
             </FormLabel>
             <Select
               size="sm"
@@ -123,16 +133,15 @@ export default function PoolReviewNotesModal({
               onChange={(e) => setReviewStatus(e.target.value)}
               bg={isDark ? "gray.800" : "white"}
             >
-              <option value="open">Open (Urgent Escalation)</option>
-              <option value="reviewed">Reviewed (Action in Progress)</option>
-              <option value="investigating">Investigating Customer / Tech</option>
-              <option value="dismissed">Dismissed / Resolved</option>
+              <option value="open">Open — Needs urgent admin attention</option>
+              <option value="reviewed">Reviewed — Team following up</option>
+              <option value="closed">Closed — Resolved / No further action</option>
             </Select>
           </FormControl>
 
           <FormControl mb={2}>
             <FormLabel fontSize="xs" fontWeight="700">
-              Investigation &amp; Follow-up Notes:
+              Operator Note (Shown in booking timeline):
             </FormLabel>
             <Textarea
               placeholder="e.g. Spoke with customer; agreed to wait 15 minutes for alternate tech discovery..."

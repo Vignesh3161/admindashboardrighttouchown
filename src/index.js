@@ -10,7 +10,8 @@ import { ChakraProvider } from "@chakra-ui/react";
 import { Provider } from "react-redux";
 import store from "store/store";
 import theme from "theme/theme.js";
-import { initializeAuth, selectIsPrivileged } from "store/slices/authSlice";
+import { initializeAuth, selectIsPrivileged, selectUser } from "store/slices/authSlice";
+import { getDefaultLandingPath } from "config/accessPolicy";
 import { useAppSelector } from "store/hooks";
 import ErrorBoundary from "components/feedback/ErrorBoundary";
 import ToastProvider from "components/feedback/ToastProvider";
@@ -56,8 +57,9 @@ try {
 // Dynamic redirect component based on authentication state
 const AuthRedirect = () => {
   const isPrivileged = useAppSelector(selectIsPrivileged);
+  const authUser = useAppSelector(selectUser);
   return isPrivileged ? (
-    <Navigate to="/owner/dashboard" replace />
+    <Navigate to={getDefaultLandingPath(authUser)} replace />
   ) : (
     <Navigate to="/auth/signin" replace />
   );

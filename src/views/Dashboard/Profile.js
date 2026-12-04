@@ -11,10 +11,11 @@ import {
 import { FaUsers, FaBoxOpen, FaEdit, FaSignOutAlt, FaSave, FaTimes, FaChartPie, FaCrown, FaStar, FaChevronLeft, FaChevronRight } from "react-icons/fa";
 import Card from "components/Card/Card";
 import { TableSkeleton, ChartSkeleton } from "components/common";
-import { useNavigate } from "react-router-dom";
+import { Link as RouterLink, useNavigate } from "react-router-dom";
 import { getAllBookings, getAllServiceBooking, getAllTechnicians, getAllProduct, getAllServices, clearAuth, getUser, getMyProfile, updateMyProfile } from "views/utils/axiosInstance";
 import { useAppDispatch, useAppSelector } from "store/hooks";
-import { selectUser, selectIsOwner, logoutSession } from "store/slices/authSlice";
+import { selectUser, selectIsOwner, selectAssignedDistricts, selectAdminPermissions, logoutSession } from "store/slices/authSlice";
+import { ADMIN_PERMISSION_MODULES, normalizeAdminPermissions } from "config/accessPolicy";
 import { fetchProducts, fetchServices, selectProducts, selectServices } from "store/slices/referenceSlice";
 import { fetchTechnicians, selectTechnicians } from "store/slices/techniciansSlice";
 import { fetchServiceBookings, selectServiceBookings } from "store/slices/bookingsSlice";
@@ -279,6 +280,9 @@ export default function OwnerProfile() {
   const dispatch = useAppDispatch();
   const reduxUser = useAppSelector(selectUser);
   const isOwner = useAppSelector(selectIsOwner);
+  const assignedDistricts = useAppSelector(selectAssignedDistricts);
+  const adminPermissions = useAppSelector(selectAdminPermissions);
+  const normalizedPerms = normalizeAdminPermissions(adminPermissions);
   const cardBg = useColorModeValue("white", "navy.800");
   const [ownerData, setOwnerData] = useState(() => {
     const initial = getInitialOwnerData();
@@ -292,7 +296,10 @@ export default function OwnerProfile() {
   });
   const [loading, setLoading] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
-  const [currentView, setCurrentView] = useState("users");
+  const [currentView, setCurrentView] = useState(() => (isOwner ? "users" : "dashboard"));
+  const visibleActions = isOwner
+    ? ownerData.actions
+    : [{ icon: "shield", label: "Account & District Access" }];
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [productSubView, setProductSubView] = useState("products");
 
@@ -439,7 +446,10 @@ export default function OwnerProfile() {
 
 
   useEffect(() => {
-    console.log(`🔄 Current view changed to: ${currentView}`);
+    if (!isOwner) {
+      if (currentView !== "dashboard") setCurrentView("dashboard");
+      return;
+    }
     if (currentView === "users") {
       fetchAllTechnicians();
     } else if (currentView === "services_view") {
@@ -600,7 +610,7 @@ export default function OwnerProfile() {
             <Divider my={3} />
 
             <VStack spacing={2} align="start" w="100%" mb={4}>
-              {ownerData.actions.map((action, idx) => (
+              {visibleActions.map((action, idx) => (
                 <Button
                   key={idx}
                   variant="ghost"
@@ -616,7 +626,8 @@ export default function OwnerProfile() {
                     currentView === "users" && action.label === "Manage Users" ? "purple" :
                       currentView === "services_view" && action.label === "Manage Services" ? "purple" :
                         currentView === "analytics" && action.label === "Service Overview" ? "purple" :
-                          "gray"
+                          currentView === "dashboard" ? "teal" :
+                            "gray"
                   }
                 >
                   {action.label}
@@ -640,15 +651,122 @@ export default function OwnerProfile() {
         {!isEditingProfile && (
           <>
             {currentView === "dashboard" && (
-              <Card p={6} bg={cardBg}>
-                <Flex align="center" gap={2} mb={3}>
-                  <FaCrown color="#5a189a" size="20px" />
-                  <Text fontSize="lg" fontWeight="bold">Welcome, {ownerData.name}!</Text>
-                </Flex>
-              </Card>
+              <VStack spacing={4} align="stretch">
+                <Card p={6} bg={cardBg}>
+                  <Flex align="center" gap={2} mb={2}>
+                    <FaCrown color="#5a189a" size="20px" />
+                    <Text fontSize="lg" fontWeight="bold">Welcome, {ownerData.name}!</Text>
+                  </Flex>
+                  <Text fontSize="sm" color="gray.600">
+                    Role: {ownerData.role} · Email: {ownerData.email || "—"}
+                  </Text>
+                </Card>
+
+                {!isOwner && (
+                  <>
+                    <Card p={5} bg={cardBg}>
+                      <Text fontSize="md" fontWeight="bold" mb={2} color="gray.800">
+                        Assigned Operational Districts
+                      </Text>
+                      <Text fontSize="xs" color="gray.500" mb={3}>
+                        You can view and manage technicians, customers, zones, bookings, complaints &amp; ratings strictly within these districts.
+                      </Text>
+                      {assignedDistricts.length > 0 ? (
+                        <Flex wrap="wrap" gap={2}>
+                          {assignedDistricts.map((dist) => (
+                            <Badge key={dist.id} colorScheme="teal" px={3} py={1} borderRadius="full" fontSize="xs">
+                              {dist.name}
+                            </Badge>
+                          ))}
+                        </Flex>
+                      ) : (
+                        <Badge colorScheme="orange" px={3} py={1} borderRadius="full" fontSize="xs">
+                          No districts assigned yet — contact Owner
+                        </Badge>
+                      )}
+                    </Card>
+
+                    <Card p={5} bg={cardBg}>
+                      <Flex justify="space-between" align="center" wrap="wrap" gap={2} mb={2}>
+                        <Box>
+                          <Text fontSize="md" fontWeight="bold" color="gray.800">
+                            Active Workspace &amp; Screen Permissions
+                          </Text>
+                          <Text fontSize="xs" color="gray.500">
+                            Jump directly to your permitted screens or inspect granted actions.
+                          </Text>
+                        </Box>
+                        <Badge colorScheme="teal" borderRadius="full" px={2.5} py={0.5} fontSize="xs">
+                          {ADMIN_PERMISSION_MODULES.filter((m) => normalizedPerms[m.key]?.enabled).length} / {ADMIN_PERMISSION_MODULES.length} active
+                        </Badge>
+                      </Flex>
+
+                      <VStack spacing={3} align="stretch" mt={3}>
+                        {ADMIN_PERMISSION_MODULES.filter((m) => normalizedPerms[m.key]?.enabled).map((mod) => {
+                          const perm = normalizedPerms[mod.key];
+                          return (
+                            <Box
+                              key={mod.key}
+                              p={3.5}
+                              borderRadius="12px"
+                              border="1px solid"
+                              borderColor="teal.200"
+                              bg="teal.50"
+                            >
+                              <Flex justify="space-between" align={{ base: "flex-start", sm: "center" }} direction={{ base: "column", sm: "row" }} gap={2} mb={2}>
+                                <Box>
+                                  <Text fontSize="xs" fontWeight="800" color="gray.800">
+                                    {mod.label}
+                                  </Text>
+                                  <Text fontSize="2xs" color="gray.600">
+                                    {mod.description}
+                                  </Text>
+                                </Box>
+                                <Button
+                                  as={RouterLink}
+                                  to={`/owner${mod.paths[0]}`}
+                                  size="xs"
+                                  colorScheme="teal"
+                                  flexShrink={0}
+                                >
+                                  Open Screen →
+                                </Button>
+                              </Flex>
+                              <Flex wrap="wrap" gap={1.5}>
+                                {mod.actions
+                                  .filter((a) => perm.actions.includes(a.key))
+                                  .map((a) => (
+                                    <Badge key={a.key} colorScheme="blue" variant="subtle" fontSize="2xs" px={2} py={0.5} borderRadius="md">
+                                      {a.label}
+                                    </Badge>
+                                  ))}
+                              </Flex>
+                            </Box>
+                          );
+                        })}
+
+                        {ADMIN_PERMISSION_MODULES.some((m) => !normalizedPerms[m.key]?.enabled) && (
+                          <Box p={3} borderRadius="10px" border="1px solid" borderColor="gray.200" bg="gray.50">
+                            <Text fontSize="xs" fontWeight="700" color="gray.600" mb={1.5}>
+                              Not Assigned to This Account
+                            </Text>
+                            <Flex wrap="wrap" gap={1.5}>
+                              {ADMIN_PERMISSION_MODULES.filter((m) => !normalizedPerms[m.key]?.enabled).map((mod) => (
+                                <Badge key={mod.key} colorScheme="gray" variant="subtle" fontSize="2xs" px={2} py={0.5} borderRadius="md">
+                                  {mod.label}
+                                </Badge>
+                              ))}
+                            </Flex>
+                          </Box>
+                        )}
+                      </VStack>
+                    </Card>
+                  </>
+                )}
+              </VStack>
             )}
 
-            {currentView === "users" && (
+            {isOwner && currentView === "users" && (
               <Card p={{ base: 3, md: 5 }} bg={cardBg} w="100%" overflowX="auto">
                 <Text fontSize={{ base: "md", md: "lg" }} fontWeight="bold" mb={4}>
                   Technician Details

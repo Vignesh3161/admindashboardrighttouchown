@@ -94,6 +94,9 @@ export default function TechnicianDetailsDrawer({
   allKycRecords = [],
   masterDistricts = [],
   isOwner = false,
+  canManageWorkStatus = false,
+  canVerifyKyc = false,
+  canManageTraining = false,
   customColor = "#008080",
   getTechnicianName,
   getTechnicianImage,
@@ -436,12 +439,16 @@ export default function TechnicianDetailsDrawer({
     }
   };
 
+  const allowWorkStatus = isOwner || canManageWorkStatus;
+  const allowVerifyKyc = isOwner || canVerifyKyc;
+  const allowManageTraining = isOwner || canManageTraining;
+
   // --- Inline Work Status Handler ---
   const handleSetWorkStatusAction = async (newStatus) => {
-    if (!isOwner) {
+    if (!allowWorkStatus) {
       toast({
-        title: "Owner access required",
-        description: "Only Owner accounts can change technician work status.",
+        title: "Permission required",
+        description: "You do not have permission to change technician work status.",
         status: "warning",
         duration: 3000,
         isClosable: true,
@@ -1146,16 +1153,18 @@ export default function TechnicianDetailsDrawer({
                           Verifies technical service orientation & skill readiness (prerequisite for dispatch approval).
                         </Text>
                         <Flex justify="flex-end">
-                          <Button
-                            size="xs"
-                            colorScheme={selectedTechnician.trainingCompleted ? "gray" : "teal"}
-                            variant={selectedTechnician.trainingCompleted ? "outline" : "solid"}
-                            leftIcon={selectedTechnician.trainingCompleted ? <FaTimes /> : <FaCheck />}
-                            onClick={() => handleToggleTrainingAction(!selectedTechnician.trainingCompleted)}
-                            isLoading={actionLoading}
-                          >
-                            {selectedTechnician.trainingCompleted ? "Mark Incomplete" : "Approve Training"}
-                          </Button>
+                          {allowManageTraining && (
+                            <Button
+                              size="xs"
+                              colorScheme={selectedTechnician.trainingCompleted ? "gray" : "teal"}
+                              variant={selectedTechnician.trainingCompleted ? "outline" : "solid"}
+                              leftIcon={selectedTechnician.trainingCompleted ? <FaTimes /> : <FaCheck />}
+                              onClick={() => handleToggleTrainingAction(!selectedTechnician.trainingCompleted)}
+                              isLoading={actionLoading}
+                            >
+                              {selectedTechnician.trainingCompleted ? "Mark Incomplete" : "Approve Training"}
+                            </Button>
+                          )}
                         </Flex>
                       </Box>
 
@@ -1206,7 +1215,7 @@ export default function TechnicianDetailsDrawer({
                           Authorizes technician to accept bookings. Approval requires all 4 gates complete.
                         </Text>
                         <Flex justify="flex-end">
-                          {isOwner ? (
+                          {allowWorkStatus ? (
                             <Menu>
                               <MenuButton
                                 as={Button}
@@ -1818,7 +1827,7 @@ export default function TechnicianDetailsDrawer({
                             </Button>
                           </HStack>
                         </Box>
-                      ) : (
+                      ) : allowVerifyKyc ? (
                         <Flex justify="space-between" align="center" flexWrap="wrap" gap={2}>
                           <Button
                             size="sm"
@@ -1850,7 +1859,7 @@ export default function TechnicianDetailsDrawer({
                             </Button>
                           </Tooltip>
                         </Flex>
-                      )}
+                      ) : null}
                     </Box>
                   </Box>
                 </TabPanel>
@@ -1885,15 +1894,17 @@ export default function TechnicianDetailsDrawer({
                             {walletOverview?.payoutStatus?.payoutBlocked ? "Unfreeze Payouts" : "Freeze Payouts (Hold)"}
                           </Button>
                         )}
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          colorScheme="purple"
-                          leftIcon={<FaMoneyBillWave />}
-                          onClick={() => window.open("#/owner/technician-payouts", "_blank")}
-                        >
-                          Payouts Console
-                        </Button>
+                        {isOwner && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            colorScheme="purple"
+                            leftIcon={<FaMoneyBillWave />}
+                            onClick={() => window.open("#/owner/technician-payouts", "_blank")}
+                          >
+                            Payouts Console
+                          </Button>
+                        )}
                       </HStack>
                     </Flex>
 
@@ -2328,7 +2339,7 @@ export default function TechnicianDetailsDrawer({
                             </Button>
                           </HStack>
                         </Box>
-                      ) : (
+                      ) : allowVerifyKyc ? (
                         <Flex justify="space-between" align="center" flexWrap="wrap" gap={2}>
                           <Button
                             size="sm"
@@ -2349,7 +2360,7 @@ export default function TechnicianDetailsDrawer({
                             {isBankApproved ? "Already Verified ✓" : "Verify Bank Account"}
                           </Button>
                         </Flex>
-                      )}
+                      ) : null}
                     </Box>
                   </Box>
                 </TabPanel>

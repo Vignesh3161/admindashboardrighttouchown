@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import AppModal from "components/common/AppModal";
 import { useAppToast } from "components/feedback";
@@ -24,16 +24,25 @@ import {
   IconButton,
   Tooltip,
   Icon,
+  Image,
+  InputGroup,
+  InputLeftElement,
+  Link,
   useColorMode,
 } from "@chakra-ui/react";
 import {
   FaCopy,
+  FaExternalLinkAlt,
+  FaFileUpload,
   FaUniversity,
 } from "react-icons/fa";
-import { markWithdrawalPaid } from "api/wallet";
+import { markWithdrawalPaid, uploadPayoutReceipt } from "api/wallet";
+import { parseRupeesToPaise } from "utils/money";
 import { formatInr } from "./FinancialBreakdown";
+import { normalizeWithdrawal } from "./withdrawalNormalize";
 
-const UTR_REGEX = /^[A-Za-z0-9_-]{6,50}$/;
+const BANK_UTR_REGEX = /^[A-Z0-9]{8,30}$/;
+const CASH_VOUCHER_REGEX = /^[A-Z0-9][A-Z0-9-]{5,29}$/;
 
 export default function RecordBankTransferModal({
   isOpen,
@@ -49,20 +58,25 @@ export default function RecordBankTransferModal({
   const [payoutMode, setPayoutMode] = useState("NEFT");
   const [transferDateTime, setTransferDateTime] = useState("");
   const [confirmedAmount, setConfirmedAmount] = useState("");
+  const [tdsRupees, setTdsRupees] = useState("");
+  const [tdsSection, setTdsSection] = useState("194O");
+  const [proofUrl, setProofUrl] = useState("");
+  const [isUploadingReceipt, setIsUploadingReceipt] = useState(false);
   const [adminNote, setAdminNote] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  // Extract expected net payout
-  const requestedPaise =
-    withdrawal?.requestedAmountPaise ??
-    withdrawal?.amountPaise ??
-    (withdrawal?.amount ? Math.round(withdrawal.amount * 100) : 0);
-  const netPaise =
-    withdrawal?.netPayoutAmountPaise ??
-    (withdrawal?.financials?.netPayoutAmountPaise ?? requestedPaise);
-  const netRupees = (netPaise / 100).toFixed(2);
+  const normalized = useMemo(() => normalizeWithdrawal(withdrawal || {}), [withdrawal]);
+  const initialNetPaise = normalized.netPayoutAmountPaise || 0;
+  const baseBeforeTdsPaise = Math.max(
+    0,
+    initialNetPaise + (normalized.tdsDeductedPaise || 0)
+  );
+  const effectiveTdsPaise = parseRupeesToPaise(tdsRupees) || 0;
+  const effectiveNetPaise = Math.max(0, baseBeforeTdsPaise - effectiveTdsPaise);
+  const netRupees = (effectiveNetPaise / 100).toFixed(2);
+  const isApproved = String(normalized.status || "").toLowerCase() === "approved";
 
   // Initialize form when withdrawal opens
   useEffect(() => {
@@ -73,28 +87,92 @@ export default function RecordBankTransferModal({
       const now = new Date();
       now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
       setTransferDateTime(now.toISOString().slice(0, 16));
-      setConfirmedAmount(netRupees);
+      setTdsRupees(
+        normalized.tdsDeductedPaise > 0
+          ? (normalized.tdsDeductedPaise / 100).toFixed(2)
+          : ""
+      );
+      setTdsSection(normalized.tdsSection || "194O");
+      setProofUrl(normalized.proofUrl || "");
+      setIsUploadingReceipt(false);
+      setConfirmedAmount((initialNetPaise / 100).toFixed(2));
       setAdminNote("");
       setErrorMsg("");
       setIsSubmitting(false);
     }
-  }, [isOpen, netRupees]);
+  }, [isOpen, initialNetPaise, normalized.tdsDeductedPaise, normalized.tdsSection, normalized.proofUrl]);
+
+  const handleTdsChange = (val) => {
+    setTdsRupees(val);
+    const nextTds = parseRupeesToPaise(val) || 0;
+    const nextNet = Math.max(0, baseBeforeTdsPaise - nextTds);
+    setConfirmedAmount((nextNet / 100).toFixed(2));
+  };
+
+  const handleReceiptFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg("");
+    setIsUploadingReceipt(true);
+    try {
+      const { data, error } = await uploadPayoutReceipt(file);
+      if (error) {
+        setErrorMsg(error);
+        return;
+      }
+      const url = data?.result?.url || data?.url || "";
+      if (!url) {
+        setErrorMsg("Receipt upload succeeded but returned no URL.");
+        return;
+      }
+      setProofUrl(url);
+      toast({
+        title: "Receipt uploaded",
+        description: "Payment proof uploaded to CDN and attached to this payout.",
+        status: "success",
+        duration: 3000,
+        isClosable: true,
+      });
+    } catch (err) {
+      setErrorMsg(err.message || "Failed to upload receipt.");
+    } finally {
+      setIsUploadingReceipt(false);
+      e.target.value = "";
+    }
+  };
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
     if (submittingRef.current) return;
     setErrorMsg("");
 
-    // 1. Validate UTR
-    const trimmedUtr = utr.trim();
-    if (!trimmedUtr) {
-      setErrorMsg("Bank UTR / Transaction Reference is required.");
+    if (!isApproved) {
+      setErrorMsg("Only approved withdrawals can be marked as paid. Approve the request first.");
       return;
     }
-    if (!UTR_REGEX.test(trimmedUtr)) {
+
+    // 1. Validate UTR / Cash Voucher
+    const trimmedUtr = utr.trim().toUpperCase();
+    if (!trimmedUtr) {
       setErrorMsg(
-        "UTR must be 6 to 50 alphanumeric characters (letters, numbers, hyphens, underscores)."
+        payoutMode === "CASH"
+          ? "Cash voucher / receipt reference is required."
+          : "Bank UTR / Transaction Reference is required."
       );
+      return;
+    }
+    const activeRegex = payoutMode === "CASH" ? CASH_VOUCHER_REGEX : BANK_UTR_REGEX;
+    if (!activeRegex.test(trimmedUtr)) {
+      setErrorMsg(
+        payoutMode === "CASH"
+          ? "Cash voucher reference must be 6-30 uppercase alphanumeric characters or hyphens (e.g. CASH-20261201-01)."
+          : "UTR must be 8 to 30 uppercase alphanumeric characters (no spaces or special characters)."
+      );
+      return;
+    }
+
+    if (effectiveTdsPaise >= baseBeforeTdsPaise) {
+      setErrorMsg("TDS deducted must be less than gross payout amount.");
       return;
     }
 
@@ -116,7 +194,7 @@ export default function RecordBankTransferModal({
       return;
     }
 
-    const expectedRupees = netPaise / 100;
+    const expectedRupees = effectiveNetPaise / 100;
     if (Math.abs(enteredAmt - expectedRupees) > 0.01) {
       setErrorMsg(
         `Confirmed amount (₹${enteredAmt.toFixed(2)}) does not match net payable amount (₹${expectedRupees.toFixed(2)}).`
@@ -130,8 +208,12 @@ export default function RecordBankTransferModal({
       const payload = {
         utr: trimmedUtr,
         payoutMode,
+        paymentMode: payoutMode,
         transferDate: transferDate.toISOString(),
-        confirmedAmountPaise: netPaise,
+        confirmedAmountPaise: effectiveNetPaise,
+        tdsDeductedPaise: effectiveTdsPaise,
+        tdsSection: effectiveTdsPaise > 0 ? tdsSection : undefined,
+        proofUrl: proofUrl || undefined,
         adminNote: adminNote.trim() || undefined,
       };
 
@@ -190,7 +272,9 @@ export default function RecordBankTransferModal({
   const bankName = bank.bankName || "";
   const upiId = bank.upiId || "";
 
-  const isUtrValid = UTR_REGEX.test(utr.trim());
+  const isUtrValid = (payoutMode === "CASH" ? CASH_VOUCHER_REGEX : BANK_UTR_REGEX).test(
+    utr.trim().toUpperCase()
+  );
 
   return (
     <AppModal
@@ -255,9 +339,9 @@ export default function RecordBankTransferModal({
               onClick={handleSubmit}
               isLoading={isSubmitting}
               loadingText="Recording Payment..."
-              isDisabled={!isUtrValid || isSubmitting}
+              isDisabled={!isUtrValid || !isApproved || isSubmitting || isUploadingReceipt}
             >
-              Confirm & Mark as Paid ({formatInr(netPaise)})
+              Confirm & Mark as Paid ({formatInr(effectiveNetPaise)})
             </Button>
           </HStack>
         </HStack>
@@ -430,7 +514,7 @@ export default function RecordBankTransferModal({
                 Exact Transfer Amount
               </Text>
               <Text fontSize="3xl" fontWeight="900" color="teal.700" my={1}>
-                {formatInr(netPaise)}
+                {formatInr(effectiveNetPaise)}
               </Text>
               <HStack justify="center" spacing={2}>
                 <Button
@@ -465,10 +549,12 @@ export default function RecordBankTransferModal({
               border="1px solid"
               borderColor={isDark ? "gray.700" : "gray.200"}
             >
-              {/* UTR Input */}
+              {/* UTR / Cash Voucher Input */}
               <FormControl isRequired isInvalid={utr.length > 0 && !isUtrValid} mb={4}>
                 <FormLabel fontSize="xs" fontWeight="800" textTransform="uppercase" letterSpacing="0.5px">
-                  Bank Reference Number / UTR
+                  {payoutMode === "CASH"
+                    ? "Cash Voucher / Receipt Number"
+                    : "Bank Reference Number / UTR"}
                 </FormLabel>
                 <Input
                   size="md"
@@ -476,14 +562,20 @@ export default function RecordBankTransferModal({
                   fontFamily="mono"
                   fontSize="md"
                   fontWeight="700"
-                  placeholder="e.g. CMS1234567890 or 202611061234"
+                  placeholder={
+                    payoutMode === "CASH"
+                      ? "e.g. CASH-20261202-01"
+                      : "e.g. CMS1234567890 or 202611061234"
+                  }
                   value={utr}
                   onChange={(e) => setUtr(e.target.value.toUpperCase())}
                   isDisabled={isSubmitting}
                   autoFocus
                 />
                 <FormHelperText fontSize="3xs">
-                  Must be 6–50 alphanumeric characters provided by your bank receipt.
+                  {payoutMode === "CASH"
+                    ? "6–30 uppercase alphanumerics or hyphens (voucher/receipt code)."
+                    : "Must be 8–30 uppercase alphanumeric characters provided by your bank receipt."}
                 </FormHelperText>
               </FormControl>
 
@@ -505,7 +597,7 @@ export default function RecordBankTransferModal({
                     <option value="IMPS">IMPS (Immediate Payment)</option>
                     <option value="RTGS">RTGS (Real Time Gross)</option>
                     <option value="UPI">UPI Transfer</option>
-                    <option value="DIRECT_BANK_TRANSFER">Bank Portal Transfer</option>
+                    <option value="CASH">Cash Voucher / Office Payout</option>
                   </Select>
                 </FormControl>
 
@@ -522,6 +614,48 @@ export default function RecordBankTransferModal({
                     isDisabled={isSubmitting}
                     fontSize="xs"
                   />
+                </FormControl>
+              </SimpleGrid>
+
+              {/* Optional TDS Override */}
+              <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3} mb={4}>
+                <FormControl>
+                  <FormLabel fontSize="xs" fontWeight="700">
+                    TDS Deducted (₹, optional)
+                  </FormLabel>
+                  <InputGroup size="md">
+                    <InputLeftElement pointerEvents="none" fontSize="xs" color="gray.500">
+                      ₹
+                    </InputLeftElement>
+                    <Input
+                      borderRadius="10px"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="0.00"
+                      value={tdsRupees}
+                      onChange={(e) => handleTdsChange(e.target.value)}
+                      isDisabled={isSubmitting}
+                    />
+                  </InputGroup>
+                </FormControl>
+
+                <FormControl>
+                  <FormLabel fontSize="xs" fontWeight="700">
+                    TDS Section
+                  </FormLabel>
+                  <Select
+                    size="md"
+                    borderRadius="10px"
+                    value={tdsSection}
+                    onChange={(e) => setTdsSection(e.target.value)}
+                    isDisabled={isSubmitting}
+                  >
+                    <option value="194O">Sec 194-O (E-Commerce)</option>
+                    <option value="194C">Sec 194-C (Contractor)</option>
+                    <option value="194J">Sec 194-J (Technical)</option>
+                    <option value="MANUAL">Manual TDS</option>
+                  </Select>
                 </FormControl>
               </SimpleGrid>
 
@@ -544,6 +678,64 @@ export default function RecordBankTransferModal({
                 <FormHelperText fontSize="3xs">
                   Must match expected net amount of ₹{netRupees} exactly.
                 </FormHelperText>
+              </FormControl>
+
+              {/* Receipt Screenshot Upload */}
+              <FormControl mb={4}>
+                <FormLabel fontSize="xs" fontWeight="700">
+                  Bank / Payment Receipt Screenshot (optional)
+                </FormLabel>
+                <HStack spacing={2} align="center">
+                  <Button
+                    as="label"
+                    size="sm"
+                    variant="outline"
+                    colorScheme="teal"
+                    leftIcon={<FaFileUpload />}
+                    cursor="pointer"
+                    isLoading={isUploadingReceipt}
+                    loadingText="Uploading..."
+                  >
+                    {proofUrl ? "Replace Receipt" : "Upload Receipt Image"}
+                    <Input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      hidden
+                      onChange={handleReceiptFileChange}
+                      isDisabled={isSubmitting || isUploadingReceipt}
+                    />
+                  </Button>
+                  {proofUrl && (
+                    <>
+                      <Link
+                        href={proofUrl}
+                        isExternal
+                        fontSize="xs"
+                        color="teal.500"
+                        fontWeight="700"
+                        display="inline-flex"
+                        alignItems="center"
+                        gap={1}
+                      >
+                        View Uploaded <FaExternalLinkAlt size={10} />
+                      </Link>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        colorScheme="red"
+                        onClick={() => setProofUrl("")}
+                        isDisabled={isSubmitting}
+                      >
+                        Remove
+                      </Button>
+                    </>
+                  )}
+                </HStack>
+                {proofUrl && /\.(png|jpe?g|webp|gif)(\?|$)/i.test(proofUrl) && (
+                  <Box mt={2} borderRadius="8px" overflow="hidden" border="1px solid" borderColor={isDark ? "gray.700" : "gray.200"} maxW="180px">
+                    <Image src={proofUrl} alt="Payout receipt proof" maxH="90px" objectFit="cover" />
+                  </Box>
+                )}
               </FormControl>
 
               {/* Administrative Accounting Note */}

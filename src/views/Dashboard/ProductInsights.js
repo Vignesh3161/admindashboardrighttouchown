@@ -41,6 +41,8 @@ import {
   listProductAuditLogs,
   getProductAuditLogById,
 } from "api/productDashboard";
+import { ADMIN_FINANCE_EVENT, ADMIN_PRODUCT_FLOW_EVENT } from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 
 const BRAND = "#008080";
 
@@ -101,6 +103,16 @@ export default function ProductInsights() {
     loadSummary(isMounted);
     return () => { isMounted.current = false; };
   }, [loadSummary]);
+
+  useAdminLiveSync(
+    [ADMIN_PRODUCT_FLOW_EVENT, ADMIN_FINANCE_EVENT],
+    () => {
+      const isMounted = { current: true };
+      loadSummary(isMounted);
+      loadTab(isMounted);
+    },
+    { debounceMs: 500 }
+  );
 
   useEffect(() => {
     const isMounted = { current: true };

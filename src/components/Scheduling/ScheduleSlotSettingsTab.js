@@ -33,7 +33,6 @@ import {
   Divider,
   Tag,
   TagLabel,
-  Tooltip,
   useColorMode,
 } from "@chakra-ui/react";
 import {
@@ -44,18 +43,18 @@ import {
   FaUndo,
   FaSave,
   FaSlidersH,
-  FaSun,
   FaTimes,
 } from "react-icons/fa";
 import { MdRefresh } from "react-icons/md";
 import { useAppToast } from "components/feedback";
-import { FormSkeleton, KpiCard, FormSection } from "components/common";
+import { FormSkeleton, FormSection } from "components/common";
 import ConfirmActionModal from "components/common/ConfirmActionModal";
 import {
   getScheduleSlotSettings,
   updateScheduleSlotSettings,
   resetScheduleSlotSettings,
 } from "api/scheduling";
+import { formatIstDateKey } from "./schedulingFormatters";
 
 // Preset configurations for convenience
 const PRESET_WINDOWS = [
@@ -73,13 +72,6 @@ const PRESET_DAYS = [
   { label: "14 Days (2 Weeks)", value: 14 },
   { label: "30 Days (1 Month)", value: 30 },
 ];
-
-const PERIOD_HEX = {
-  teal: "#0D9488",
-  orange: "#DD6B20",
-  purple: "#805AD5",
-  gray: "#4A5568",
-};
 
 // Helper: Format hour number (0-23) to 12-hour AM/PM label
 const formatHourLabel = (h) => {
@@ -117,6 +109,7 @@ export default function ScheduleSlotSettingsTab() {
   const [windowStartHour, setWindowStartHour] = useState(9);
   const [windowEndHour, setWindowEndHour] = useState(21);
   const [slotCount, setSlotCount] = useState(4);
+  const [slotCapacity, setSlotCapacity] = useState(10);
 
   // UI states
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
@@ -147,6 +140,7 @@ export default function ScheduleSlotSettingsTab() {
     if (cfg.windowStartHour != null) setWindowStartHour(Number(cfg.windowStartHour));
     if (cfg.windowEndHour != null) setWindowEndHour(Number(cfg.windowEndHour));
     if (cfg.slotCount != null) setSlotCount(Number(cfg.slotCount));
+    if (cfg.slotCapacity != null) setSlotCapacity(Number(cfg.slotCapacity));
   }, [toast]);
 
   useEffect(() => {
@@ -159,6 +153,7 @@ export default function ScheduleSlotSettingsTab() {
     const eH = Number(windowEndHour);
     const sCount = Number(slotCount);
     const sDays = Number(scheduleDays);
+    const sCapacity = Number(slotCapacity);
 
     const isValidHours =
       Number.isInteger(sH) &&
@@ -170,6 +165,9 @@ export default function ScheduleSlotSettingsTab() {
       eH > sH;
     const windowHours = isValidHours ? eH - sH : 0;
     const windowMinutes = windowHours * 60;
+    const validSlotCountsForWindow = Array.from({ length: 12 }, (_, idx) => idx + 1).filter(
+      (count) => windowMinutes > 0 && windowMinutes % count === 0 && windowMinutes / count >= 30
+    );
 
     const isValidSlotCount = Number.isInteger(sCount) && sCount >= 1 && sCount <= 12;
     const isEvenDivision =
@@ -178,25 +176,29 @@ export default function ScheduleSlotSettingsTab() {
       isValidSlotCount && isEvenDivision ? windowMinutes / sCount : 0;
     const isMinDuration = slotDurationMinutes >= 30;
     const isValidDays = Number.isInteger(sDays) && sDays >= 1 && sDays <= 30;
+    const isValidCapacity = Number.isInteger(sCapacity) && sCapacity >= 1 && sCapacity <= 100;
 
     const isValid =
       isValidHours &&
       isValidSlotCount &&
       isEvenDivision &&
       isMinDuration &&
-      isValidDays;
+      isValidDays &&
+      isValidCapacity;
 
     let errorReason = "";
     if (!isValidHours) {
-      errorReason = "Service window end hour must be strictly greater than start hour.";
+      errorReason = "Closing hour must be later than opening hour.";
     } else if (!isValidSlotCount) {
-      errorReason = "Number of slots must be between 1 and 12.";
+      errorReason = "Choose between 1 and 12 daily slots.";
     } else if (!isEvenDivision) {
-      errorReason = `The ${windowHours}-hour window (${windowMinutes} mins) cannot be divided evenly into ${sCount} slots. Each slot must have equal whole minutes.`;
+      errorReason = `A ${windowHours}-hour day cannot split evenly into ${sCount} slots. Pick one of the valid slot counts below.`;
     } else if (!isMinDuration) {
-      errorReason = `Each slot would be only ${slotDurationMinutes} mins. Minimum allowed slot length is 30 minutes.`;
+      errorReason = `Each slot would be only ${slotDurationMinutes} minutes (minimum is 30 minutes).`;
     } else if (!isValidDays) {
-      errorReason = "Bookable schedule days must be between 1 and 30 days.";
+      errorReason = "Advance booking window must be between 1 and 30 days.";
+    } else if (!isValidCapacity) {
+      errorReason = "Bookings per slot must be between 1 and 100.";
     }
 
     return {
@@ -205,13 +207,15 @@ export default function ScheduleSlotSettingsTab() {
       windowHours,
       windowMinutes,
       slotDurationMinutes,
+      validSlotCountsForWindow,
       isValidHours,
       isValidSlotCount,
       isEvenDivision,
       isMinDuration,
       isValidDays,
+      isValidCapacity,
     };
-  }, [windowStartHour, windowEndHour, slotCount, scheduleDays]);
+  }, [windowStartHour, windowEndHour, slotCount, scheduleDays, slotCapacity]);
 
   // Real-time locally computed slot list
   const liveGeneratedSlots = useMemo(() => {
@@ -281,18 +285,27 @@ export default function ScheduleSlotSettingsTab() {
         ? "Today"
         : isTomorrow
         ? "Tomorrow"
-        : d.toLocaleDateString("en-IN", { weekday: "short" });
+        : d.toLocaleDateString("en-IN", { weekday: "short", timeZone: "Asia/Kolkata" });
       const dateText = d.toLocaleDateString("en-IN", {
         day: "numeric",
         month: "short",
+        timeZone: "Asia/Kolkata",
       });
-      const isoDate = d.toISOString().split("T")[0];
+      const fullDateLabel = d.toLocaleDateString("en-IN", {
+        weekday: "long",
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        timeZone: "Asia/Kolkata",
+      });
+      const isoDate = formatIstDateKey(d);
 
       days.push({
         index: i,
         isoDate,
         weekday,
         dateText,
+        fullDateLabel,
         isToday,
       });
     }
@@ -313,9 +326,10 @@ export default function ScheduleSlotSettingsTab() {
       scheduleDays !== Number(serverConfig.scheduleDays) ||
       windowStartHour !== Number(serverConfig.windowStartHour) ||
       windowEndHour !== Number(serverConfig.windowEndHour) ||
-      slotCount !== Number(serverConfig.slotCount)
+      slotCount !== Number(serverConfig.slotCount) ||
+      slotCapacity !== Number(serverConfig.slotCapacity)
     );
-  }, [serverConfig, scheduleDays, windowStartHour, windowEndHour, slotCount]);
+  }, [serverConfig, scheduleDays, windowStartHour, windowEndHour, slotCount, slotCapacity]);
 
   // Discard local unsaved changes back to saved serverConfig
   const handleDiscardLocalChanges = () => {
@@ -328,6 +342,8 @@ export default function ScheduleSlotSettingsTab() {
       setWindowEndHour(Number(serverConfig.windowEndHour));
     if (serverConfig.slotCount != null)
       setSlotCount(Number(serverConfig.slotCount));
+    if (serverConfig.slotCapacity != null)
+      setSlotCapacity(Number(serverConfig.slotCapacity));
   };
 
   // Save updated config
@@ -347,6 +363,7 @@ export default function ScheduleSlotSettingsTab() {
       windowStartHour: Number(windowStartHour),
       windowEndHour: Number(windowEndHour),
       slotCount: Number(slotCount),
+      slotCapacity: Number(slotCapacity),
     };
 
     const { data, error } = await updateScheduleSlotSettings(payload);
@@ -367,7 +384,7 @@ export default function ScheduleSlotSettingsTab() {
 
     toast({
       title: "Schedule Slot Settings Saved",
-      description: `Configured ${scheduleDays} bookable days with ${slotCount} daily slots (${validation.slotDurationMinutes} mins each).`,
+      description: `Configured ${scheduleDays} bookable days with ${slotCount} daily slots (${validation.slotDurationMinutes} mins each) and ${slotCapacity} bookings per slot.`,
       status: "success",
       duration: 3000,
       isClosable: true,
@@ -396,6 +413,7 @@ export default function ScheduleSlotSettingsTab() {
       windowStartHour: 9,
       windowEndHour: 21,
       slotCount: 4,
+      slotCapacity: 10,
     };
     setServerConfig(cfg);
     if (res.preview) setServerPreview(res.preview);
@@ -404,11 +422,12 @@ export default function ScheduleSlotSettingsTab() {
     setWindowStartHour(Number(cfg.windowStartHour || 9));
     setWindowEndHour(Number(cfg.windowEndHour || 21));
     setSlotCount(Number(cfg.slotCount || 4));
+    setSlotCapacity(Number(cfg.slotCapacity || 10));
 
     toast({
       title: "Restored Default Slot Settings",
       description:
-        "Reset to 5 bookable days, 09:00 - 21:00 operating window, and 4 slots.",
+        "Reset to 5 bookable days, 09:00 - 21:00 operating window, 4 slots, and 10 bookings per slot.",
       status: "info",
       duration: 3000,
       isClosable: true,
@@ -456,7 +475,7 @@ export default function ScheduleSlotSettingsTab() {
           <Box>
             <HStack spacing={2} flexWrap="wrap">
               <Text fontSize="lg" fontWeight="800" letterSpacing="-0.02em">
-                Scheduled Slots Configuration
+                Customer Booking Time Slots
               </Text>
               {isDirty ? (
                 <Badge
@@ -478,12 +497,12 @@ export default function ScheduleSlotSettingsTab() {
                   py={0.5}
                   borderRadius="full"
                 >
-                  Synced
+                  Saved
                 </Badge>
               )}
             </HStack>
             <Text fontSize="xs" color="gray.500" mt={0.5}>
-              Configure customer advance booking horizon, daily service hours, and equal slot intervals across all zones.
+              Set how many days ahead customers can book, daily opening hours, and the time windows shown in the app (IST).
             </Text>
           </Box>
         </HStack>
@@ -535,151 +554,12 @@ export default function ScheduleSlotSettingsTab() {
             isDisabled={!validation.isValid || !isDirty}
             fontWeight="600"
           >
-            Save Slot Settings
+            Save changes
           </Button>
         </HStack>
       </Flex>
 
-      {/* 4 Uniform Flat KpiCards */}
-      <SimpleGrid columns={{ base: 1, sm: 2, xl: 4 }} spacing={3.5} mb={6}>
-        <KpiCard
-          title="Advance Booking Window"
-          value={`${scheduleDays} ${scheduleDays === 1 ? "Day" : "Days"}`}
-          footnote={`Open up to ${scheduleDays} days ahead`}
-          icon={FaCalendarAlt}
-          iconBg="teal.50"
-          iconColor="teal.600"
-        />
-        <KpiCard
-          title="Daily Service Window"
-          value={`${format12Time(windowStartHour)} – ${format12Time(windowEndHour)}`}
-          footnote={`${validation.windowHours} operating hours/day`}
-          icon={FaSun}
-          iconBg="orange.50"
-          iconColor="orange.600"
-        />
-        <KpiCard
-          title="Daily Slot Count"
-          value={`${slotCount} ${slotCount === 1 ? "Slot" : "Slots"}`}
-          footnote="Equal intervals per day"
-          icon={FaSlidersH}
-          iconBg="purple.50"
-          iconColor="purple.600"
-        />
-        <KpiCard
-          title="Slot Interval Duration"
-          value={
-            validation.slotDurationMinutes > 0
-              ? `${validation.slotDurationMinutes} mins`
-              : "Invalid"
-          }
-          footnote={
-            validation.slotDurationMinutes >= 60
-              ? `${(validation.slotDurationMinutes / 60).toFixed(1).replace(".0", "")} hrs per slot (min 30m)`
-              : "Minimum 30 mins required"
-          }
-          icon={FaClock}
-          iconBg="blue.50"
-          iconColor="blue.600"
-        />
-      </SimpleGrid>
-
-      {/* Visual 24-Hour Operating Window Timeline */}
-      <Box
-        mb={6}
-        p={{ base: 4, md: 5 }}
-        borderRadius="12px"
-        bg={isDark ? "gray.800" : "white"}
-        border="1px solid"
-        borderColor={isDark ? "gray.700" : "gray.200"}
-        boxShadow="0 1px 3px 0 rgba(0, 0, 0, 0.03)"
-      >
-        <Flex justify="space-between" align="center" mb={3} flexWrap="wrap" gap={2}>
-          <Box>
-            <Text fontSize="sm" fontWeight="700">
-              24-Hour Operating Window &amp; Slot Breakdown
-            </Text>
-            <Text fontSize="xs" color="gray.500">
-              Visual timeline showing active appointment windows versus off-hours across a day.
-            </Text>
-          </Box>
-          <HStack spacing={3} fontSize="2xs" color="gray.500" flexWrap="wrap">
-            <HStack spacing={1}>
-              <Box w="10px" h="10px" borderRadius="2px" bg={PERIOD_HEX.teal} />
-              <Text>Morning</Text>
-            </HStack>
-            <HStack spacing={1}>
-              <Box w="10px" h="10px" borderRadius="2px" bg={PERIOD_HEX.orange} />
-              <Text>Afternoon</Text>
-            </HStack>
-            <HStack spacing={1}>
-              <Box w="10px" h="10px" borderRadius="2px" bg={PERIOD_HEX.purple} />
-              <Text>Evening</Text>
-            </HStack>
-            <HStack spacing={1}>
-              <Box w="10px" h="10px" borderRadius="2px" bg={PERIOD_HEX.gray} />
-              <Text>Night</Text>
-            </HStack>
-          </HStack>
-        </Flex>
-
-        {/* Timeline Track */}
-        <Box
-          position="relative"
-          h="34px"
-          w="100%"
-          borderRadius="8px"
-          bg={isDark ? "gray.900" : "gray.100"}
-          border="1px solid"
-          borderColor={isDark ? "gray.700" : "gray.200"}
-          overflow="hidden"
-        >
-          {liveGeneratedSlots.map((slot) => (
-            <Tooltip
-              key={slot.index}
-              label={`Slot #${slot.index}: ${slot.label} (${slot.durationMinutes} mins)`}
-              hasArrow
-              placement="top"
-            >
-              <Flex
-                position="absolute"
-                top="2px"
-                bottom="2px"
-                left={`${slot.startPercent}%`}
-                width={`calc(${slot.widthPercent}% - 2px)`}
-                ml="1px"
-                bg={PERIOD_HEX[slot.periodColor] || "#0D9488"}
-                color="white"
-                borderRadius="6px"
-                align="center"
-                justify="center"
-                fontSize="2xs"
-                fontWeight="700"
-                cursor="default"
-                transition="opacity 0.15s"
-                _hover={{ opacity: 0.9 }}
-                overflow="hidden"
-                px={1}
-              >
-                <Text noOfLines={1}>
-                  #{slot.index} · {slot.startTime}
-                </Text>
-              </Flex>
-            </Tooltip>
-          ))}
-        </Box>
-
-        {/* Timeline Ticks */}
-        <Flex justify="space-between" mt={1.5} fontSize="2xs" color="gray.400" fontFamily="mono">
-          <Text>12 AM</Text>
-          <Text>6 AM</Text>
-          <Text>12 PM</Text>
-          <Text>6 PM</Text>
-          <Text>12 AM</Text>
-        </Flex>
-      </Box>
-
-      {/* Main Grid: Settings Controls & Live Customer Preview */}
+      {/* Main Grid: Form Controls (Left) & Live Customer Preview (Right) */}
       <SimpleGrid columns={{ base: 1, xl: 12 }} spacing={6} alignItems="start">
         {/* Left Column: Structured FormSections (7 cols) */}
         <Box gridColumn={{ xl: "span 7" }}>
@@ -850,7 +730,7 @@ export default function ScheduleSlotSettingsTab() {
               <FormControl>
                 <Flex justify="space-between" align="center" mb={1.5}>
                   <FormLabel fontSize="xs" fontWeight="700" m={0}>
-                    Daily Appointment Slots (slotCount)
+                    Daily Appointment Slots
                   </FormLabel>
                   <Tag size="sm" colorScheme="purple" borderRadius="full">
                     <TagLabel fontWeight="700">{slotCount} Slots</TagLabel>
@@ -884,6 +764,80 @@ export default function ScheduleSlotSettingsTab() {
                     max={12}
                     value={slotCount}
                     onChange={(_, val) => !isNaN(val) && setSlotCount(val)}
+                  >
+                    <NumberInputField textAlign="center" fontWeight="700" borderRadius="8px" />
+                    <NumberInputStepper>
+                      <NumberIncrementStepper />
+                      <NumberDecrementStepper />
+                    </NumberInputStepper>
+                  </NumberInput>
+                </HStack>
+
+                {validation.validSlotCountsForWindow.length > 0 && (
+                  <Flex align="center" gap={1.5} mt={2.5} flexWrap="wrap">
+                    <Text fontSize="2xs" color="gray.500" fontWeight="600">
+                      Valid choices for {validation.windowHours}h:
+                    </Text>
+                    {validation.validSlotCountsForWindow.map((count) => {
+                      const minsPerSlot = validation.windowMinutes / count;
+                      const durText =
+                        minsPerSlot >= 60
+                          ? `${(minsPerSlot / 60).toFixed(1).replace(".0", "")}h`
+                          : `${minsPerSlot}m`;
+                      return (
+                        <Button
+                          key={count}
+                          size="xs"
+                          variant={slotCount === count ? "solid" : "outline"}
+                          colorScheme={slotCount === count ? "purple" : "gray"}
+                          borderRadius="full"
+                          onClick={() => setSlotCount(count)}
+                        >
+                          {count} ({durText})
+                        </Button>
+                      );
+                    })}
+                  </Flex>
+                )}
+              </FormControl>
+
+              <FormControl isInvalid={!validation.isValidCapacity}>
+                <Flex justify="space-between" align="center" mb={1.5}>
+                  <FormLabel fontSize="xs" fontWeight="700" m={0}>
+                    Bookings per Slot
+                  </FormLabel>
+                  <Tag size="sm" colorScheme="orange" borderRadius="full">
+                    <TagLabel fontWeight="700">{slotCapacity} / Slot</TagLabel>
+                  </Tag>
+                </Flex>
+                <FormHelperText fontSize="2xs" color="gray.500" mb={2.5}>
+                  Maximum scheduled bookings accepted for each appointment window regardless of current technician supply (Range: 1 – 100).
+                </FormHelperText>
+
+                <HStack spacing={3}>
+                  <Slider
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={slotCapacity}
+                    onChange={(val) => setSlotCapacity(val)}
+                    focusThumbOnChange={false}
+                    colorScheme="orange"
+                    flex="1"
+                  >
+                    <SliderTrack>
+                      <SliderFilledTrack />
+                    </SliderTrack>
+                    <SliderThumb boxSize={4} />
+                  </Slider>
+
+                  <NumberInput
+                    size="sm"
+                    maxW="85px"
+                    min={1}
+                    max={100}
+                    value={slotCapacity}
+                    onChange={(_, val) => !isNaN(val) && setSlotCapacity(val)}
                   >
                     <NumberInputField textAlign="center" fontWeight="700" borderRadius="8px" />
                     <NumberInputStepper>
@@ -931,9 +885,7 @@ export default function ScheduleSlotSettingsTab() {
                       fontWeight="700"
                       color={validation.isValid ? "teal.700" : "red.700"}
                     >
-                      {validation.isValid
-                        ? "Valid Slot Configuration"
-                        : "Configuration Validation Issue"}
+                      {validation.isValid ? "Ready to save" : "Fix slot split"}
                     </Text>
                     <Text
                       fontSize="xs"
@@ -941,60 +893,16 @@ export default function ScheduleSlotSettingsTab() {
                       mt={0.5}
                     >
                       {validation.isValid
-                        ? `${validation.windowHours}-hour window divides evenly into ${slotCount} slots of ${validation.slotDurationMinutes} minutes (${(
+                        ? `${validation.windowHours}-hour day splits cleanly into ${slotCount} equal ${slotCount === 1 ? "slot" : "slots"} (${(
                             validation.slotDurationMinutes / 60
                           )
                             .toFixed(1)
-                            .replace(".0", "")} hrs) each.`
+                            .replace(".0", "")} hrs each).`
                         : validation.errorReason}
                     </Text>
                   </Box>
                 </HStack>
               </Box>
-
-              {/* Validation Checklist */}
-              <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2} fontSize="xs">
-                <HStack
-                  spacing={1.5}
-                  color={validation.isValidHours ? "teal.600" : "red.500"}
-                >
-                  <Icon
-                    as={validation.isValidHours ? FaCheckCircle : FaExclamationTriangle}
-                    boxSize={3}
-                  />
-                  <Text>End hour strictly after start hour</Text>
-                </HStack>
-                <HStack
-                  spacing={1.5}
-                  color={validation.isEvenDivision ? "teal.600" : "red.500"}
-                >
-                  <Icon
-                    as={validation.isEvenDivision ? FaCheckCircle : FaExclamationTriangle}
-                    boxSize={3}
-                  />
-                  <Text>Window divides evenly by slot count</Text>
-                </HStack>
-                <HStack
-                  spacing={1.5}
-                  color={validation.isMinDuration ? "teal.600" : "red.500"}
-                >
-                  <Icon
-                    as={validation.isMinDuration ? FaCheckCircle : FaExclamationTriangle}
-                    boxSize={3}
-                  />
-                  <Text>Slot duration &gt;= 30 minutes</Text>
-                </HStack>
-                <HStack
-                  spacing={1.5}
-                  color={validation.isValidDays ? "teal.600" : "red.500"}
-                >
-                  <Icon
-                    as={validation.isValidDays ? FaCheckCircle : FaExclamationTriangle}
-                    boxSize={3}
-                  />
-                  <Text>Schedule days within 1 to 30</Text>
-                </HStack>
-              </SimpleGrid>
             </VStack>
           </FormSection>
         </Box>
@@ -1002,12 +910,12 @@ export default function ScheduleSlotSettingsTab() {
         {/* Right Column: Live Schedule & Slot Preview (5 cols) */}
         <Box gridColumn={{ xl: "span 5" }}>
           <FormSection
-            title="Live Customer Slot Preview"
+            title="Live Customer Preview"
             description="Exact appointment windows customers will see when booking"
             icon={<FaClock />}
             badge={
               <Badge colorScheme="teal" variant="subtle" fontSize="2xs" borderRadius="full">
-                {liveGeneratedSlots.length} Slots
+                {liveGeneratedSlots.length} {liveGeneratedSlots.length === 1 ? "slot" : "slots"}
               </Badge>
             }
             mb={0}
@@ -1053,6 +961,17 @@ export default function ScheduleSlotSettingsTab() {
               </Flex>
             </Box>
 
+            {previewDays[selectedPreviewDayIndex] && (
+              <Flex justify="space-between" align="center" mb={2.5} fontSize="xs">
+                <Text fontWeight="700" color={isDark ? "gray.200" : "gray.700"}>
+                  {previewDays[selectedPreviewDayIndex].fullDateLabel}
+                </Text>
+                <Badge colorScheme="teal" variant="subtle" fontSize="3xs" borderRadius="full">
+                  IST Time Zone
+                </Badge>
+              </Flex>
+            )}
+
             <Divider mb={3.5} borderColor={isDark ? "gray.700" : "gray.200"} />
 
             {/* Slot Timeline Cards */}
@@ -1060,7 +979,7 @@ export default function ScheduleSlotSettingsTab() {
               {liveGeneratedSlots.length === 0 ? (
                 <Center py={10}>
                   <Text fontSize="xs" color="gray.400">
-                    Adjust configuration parameters to preview generated slots.
+                    Pick a valid slot split on the left to preview booking windows.
                   </Text>
                 </Center>
               ) : (
@@ -1095,36 +1014,25 @@ export default function ScheduleSlotSettingsTab() {
                           <Text fontSize="sm" fontWeight="700">
                             {slot.label}
                           </Text>
-                          <Text fontSize="2xs" color="gray.500" fontFamily="mono">
-                            {slot.startTime} – {slot.endTime} (24h)
+                          <Text fontSize="2xs" color="gray.500">
+                            {slot.durationMinutes >= 60
+                              ? `${(slot.durationMinutes / 60).toFixed(1).replace(".0", "")}-hour booking window`
+                              : `${slot.durationMinutes}-minute booking window`}
                           </Text>
                         </Box>
                       </HStack>
 
-                      <HStack spacing={1.5} flexShrink={0}>
-                        <Badge
-                          colorScheme={slot.periodColor}
-                          variant="subtle"
-                          fontSize="2xs"
-                          borderRadius="full"
-                          px={2}
-                          py={0.5}
-                        >
-                          {slot.period}
-                        </Badge>
-                        <Badge
-                          colorScheme="gray"
-                          variant="outline"
-                          fontSize="2xs"
-                          borderRadius="full"
-                          px={2}
-                          py={0.5}
-                        >
-                          {slot.durationMinutes >= 60
-                            ? `${(slot.durationMinutes / 60).toFixed(1).replace(".0", "")}h`
-                            : `${slot.durationMinutes}m`}
-                        </Badge>
-                      </HStack>
+                      <Badge
+                        colorScheme={slot.periodColor}
+                        variant="subtle"
+                        fontSize="2xs"
+                        borderRadius="full"
+                        px={2.5}
+                        py={0.5}
+                        flexShrink={0}
+                      >
+                        {slot.period}
+                      </Badge>
                     </Flex>
                   </Box>
                 ))
@@ -1148,11 +1056,12 @@ export default function ScheduleSlotSettingsTab() {
                 >
                   <Text>
                     Saved: {serverConfig.scheduleDays || 5}d •{" "}
-                    {serverConfig.slotCount || 4} slots
+                    {serverConfig.slotCount || 4} slots •{" "}
+                    {serverConfig.slotCapacity || 10} bookings/slot
                     {serverDefaults
-                      ? ` (Default: ${serverDefaults.scheduleDays}d, ${serverDefaults.slotCount} slots)`
+                      ? ` (Default: ${serverDefaults.scheduleDays}d, ${serverDefaults.slotCount} slots, ${serverDefaults.slotCapacity} bookings/slot)`
                       : ""}
-                    {serverPreview ? " • Live synced" : ""}
+                    {serverPreview ? " • Live" : ""}
                   </Text>
                   {serverConfig.updatedAt && (
                     <Text>
@@ -1161,6 +1070,7 @@ export default function ScheduleSlotSettingsTab() {
                         day: "numeric",
                         month: "short",
                         year: "numeric",
+                        timeZone: "Asia/Kolkata",
                       })}
                     </Text>
                   )}
@@ -1177,7 +1087,7 @@ export default function ScheduleSlotSettingsTab() {
         onClose={() => setIsResetConfirmOpen(false)}
         onConfirm={handleConfirmReset}
         title="Reset Schedule Slot Configuration?"
-        description="This will restore the standard default scheduling parameters: 5 bookable days, 09:00 - 21:00 operating window, and 4 slots of 3 hours each."
+        description="This will restore the standard default scheduling parameters: 5 bookable days, 09:00 - 21:00 operating window, 4 slots of 3 hours each, and 10 bookings per slot."
         confirmText="Reset to Defaults"
         confirmColorScheme="orange"
         icon={FaUndo}
@@ -1185,6 +1095,7 @@ export default function ScheduleSlotSettingsTab() {
           "Bookable days will be set to 5 days ahead.",
           "Operating window will be set to 09:00 AM – 09:00 PM (12 hours).",
           "Daily slots will be set to 4 equal 3-hour intervals.",
+          "Each slot will accept up to 10 scheduled bookings.",
         ]}
       />
     </Box>

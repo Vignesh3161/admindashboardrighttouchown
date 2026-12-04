@@ -58,6 +58,8 @@ import {
   removeUserRecord,
 } from "store/slices/usersSlice";
 import { fetchTechnicians as fetchTechniciansShared } from "store/slices/techniciansSlice";
+import { ADMIN_BOOKING_EVENT } from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 import {
   fetchServiceBookings,
   selectServiceBookings,
@@ -523,6 +525,14 @@ export default function UserManagement() {
       fetchData();
     }
   }, [currentUser, fetchData]);
+
+  useAdminLiveSync(
+    [ADMIN_BOOKING_EVENT],
+    () => {
+      if (currentUser) fetchData();
+    },
+    { debounceMs: 600, enabled: Boolean(currentUser) }
+  );
 
   // Handle search
   const handleSearchChange = (e) => {

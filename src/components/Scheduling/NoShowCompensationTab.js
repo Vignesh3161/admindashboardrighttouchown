@@ -47,6 +47,7 @@ import {
   formatFriendlyCurrency,
   getBookingCustomerName,
   getBookingCustomerPhone,
+  getNoShowClaimInfo,
 } from "./schedulingFormatters";
 
 export default function NoShowCompensationTab({ onRefreshPendingCount, customerLookup = null }) {
@@ -92,18 +93,16 @@ export default function NoShowCompensationTab({ onRefreshPendingCount, customerL
     const res = data?.result ?? data?.data ?? data ?? {};
     const items = Array.isArray(res) ? res : res?.bookings ?? res?.items ?? [];
 
-    // Filter only bookings that have a customerNoShow or noShow field
-    const claims = items.filter((b) => {
-      const ns = b.customerNoShow || b.noShow;
-      return Boolean(ns && (ns.status || ns.amount || ns.compensationPaise || ns.reportedAt));
-    });
+    // Filter bookings with a customerNoShow claim (flat fields or nested)
+    const claims = items.filter((b) => getNoShowClaimInfo(b).hasClaim);
 
     setBookings(claims);
 
     if (onRefreshPendingCount) {
       const pendingCount = claims.filter((c) => {
-        const s = String(c.customerNoShow?.status || c.noShow?.status || "").toLowerCase();
-        return s === "pending" || s === "requested" || s === "reported";
+        const info = getNoShowClaimInfo(c);
+        const s = info.compensationStatus !== "none" ? info.compensationStatus : info.status;
+        return ["pending", "requested", "reported", "recorded"].includes(s);
       }).length;
       onRefreshPendingCount(pendingCount);
     }
@@ -123,12 +122,15 @@ export default function NoShowCompensationTab({ onRefreshPendingCount, customerL
   // Filtered rows
   const filteredClaims = useMemo(() => {
     return bookings.filter((b) => {
-      const ns = b.customerNoShow || b.noShow || {};
-      const compStatus = String(ns.compensationStatus || ns.status || "pending").toLowerCase();
+      const info = getNoShowClaimInfo(b);
+      const compStatus =
+        info.compensationStatus && info.compensationStatus !== "none"
+          ? info.compensationStatus
+          : info.status || "pending";
 
       // Status filter
       if (statusFilter === "PENDING") {
-        if (compStatus !== "pending" && compStatus !== "requested" && compStatus !== "reported") return false;
+        if (!["pending", "requested", "reported", "recorded"].includes(compStatus)) return false;
       } else if (statusFilter === "APPROVED") {
         if (compStatus !== "approved") return false;
       } else if (statusFilter === "PAID") {
@@ -141,13 +143,18 @@ export default function NoShowCompensationTab({ onRefreshPendingCount, customerL
       if (!search.trim()) return true;
       const q = search.toLowerCase().trim();
       const bId = String(b._id || b.bookingId || b.id || "").toLowerCase();
-      const tName = String(b.technician?.name || b.technicianId?.name || ns.technicianName || "").toLowerCase();
-      const cName = String(b.customerName || b.user?.name || "").toLowerCase();
-      const utr = String(ns.providerReference || ns.reference || "").toLowerCase();
+      const tName = String(
+        b.technician?.name ||
+          b.technicianId?.name ||
+          b.technicianSnapshot?.name ||
+          ""
+      ).toLowerCase();
+      const cName = String(getBookingCustomerName(b, customerLookup) || "").toLowerCase();
+      const utr = String(info.providerReference || "").toLowerCase();
 
       return bId.includes(q) || tName.includes(q) || cName.includes(q) || utr.includes(q);
     });
-  }, [bookings, statusFilter, search]);
+  }, [bookings, statusFilter, search, customerLookup]);
 
   const idOf = (b) => b._id || b.bookingId || b.id || "—";
 
@@ -174,7 +181,10 @@ export default function NoShowCompensationTab({ onRefreshPendingCount, customerL
             </Box>
             <Box>
               <Text fontSize="sm" fontWeight="800" color={isDark ? "teal.100" : "teal.900"}>
-                Customer No-Show Compensation Lifecycle
+                Customer No-Show Claims
+              </Text>
+              <Text fontSize="xs" color={isDark ? "teal.200" : "teal.800"} mt={0.5}>
+                Technician reports the customer was absent. Review, then Approve, then Mark paid with the bank UTR.
               </Text>
             </Box>
           </HStack>
@@ -288,12 +298,12 @@ export default function NoShowCompensationTab({ onRefreshPendingCount, customerL
               <Icon as={FaCheckCircle} boxSize={8} />
             </Box>
             <Text fontWeight="700" color="gray.600">
-              No Customer No-Show Claims Found
+              No customer no-shows to review.
             </Text>
             <Text fontSize="xs" color="gray.500" maxW="360px" textAlign="center">
               {search || statusFilter !== "ALL"
-                ? "No compensation claims match your current filter."
-                : "No customer no-show claims have been reported on scheduled bookings."}
+                ? "No claims match your current search or filter."
+                : "Claims appear here when a technician reports that a customer was absent."}
             </Text>
           </VStack>
         </Center>
@@ -321,22 +331,25 @@ export default function NoShowCompensationTab({ onRefreshPendingCount, customerL
             <Tbody>
               {filteredClaims.map((b, idx) => {
                 const bId = idOf(b);
-                const ns = b.customerNoShow || b.noShow || {};
-                const compStatus = String(ns.compensationStatus || ns.status || "pending").toLowerCase();
-                const isPending = compStatus === "pending" || compStatus === "requested" || compStatus === "reported";
+                const info = getNoShowClaimInfo(b);
+                const compStatus =
+                  info.compensationStatus && info.compensationStatus !== "none"
+                    ? info.compensationStatus
+                    : info.status || "pending";
+                const isPending = ["pending", "requested", "reported", "recorded"].includes(compStatus);
                 const isApproved = compStatus === "approved";
                 const isPaid = compStatus === "paid" || compStatus === "settled" || compStatus === "posted";
                 const isRejected = compStatus === "rejected" || compStatus === "declined";
 
-                const amountFormatted = formatFriendlyCurrency(
-                  ns.compensationPaise != null ? ns.compensationPaise : ns.amount,
-                  ns.compensationPaise != null
-                );
+                const amountFormatted = formatFriendlyCurrency(info.compensationPaise, true);
 
                 const techName =
                   b.technician?.name ||
                   b.technicianId?.name ||
-                  ns.technicianName ||
+                  (b.technicianId?.userId
+                    ? `${b.technicianId.userId.fname || ""} ${b.technicianId.userId.lname || ""}`.trim()
+                    : "") ||
+                  b.technicianSnapshot?.name ||
                   "Technician";
 
                 const custName = getBookingCustomerName(b, customerLookup);
@@ -437,10 +450,10 @@ export default function NoShowCompensationTab({ onRefreshPendingCount, customerL
 
                     {/* Settlement / UTR */}
                     <Td py={3} fontSize="xs" fontFamily="mono">
-                      {ns.providerReference || ns.reference ? (
+                      {info.providerReference ? (
                         <HStack spacing={1}>
                           <Text fontSize="2xs" color="green.700" fontWeight="700">
-                            {ns.providerReference || ns.reference}
+                            {info.providerReference}
                           </Text>
                           <Tooltip label="Copy UTR" hasArrow>
                             <IconButton
@@ -448,7 +461,7 @@ export default function NoShowCompensationTab({ onRefreshPendingCount, customerL
                               icon={<Icon as={copiedKey === `utr_${bId}` ? FaCheck : FaCopy} boxSize={2.5} />}
                               variant="ghost"
                               onClick={() =>
-                                copyToClipboard(ns.providerReference || ns.reference, `utr_${bId}`, "UTR")
+                                copyToClipboard(info.providerReference, `utr_${bId}`, "UTR")
                               }
                               aria-label="Copy UTR"
                             />

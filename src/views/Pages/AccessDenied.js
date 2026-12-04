@@ -3,15 +3,17 @@ import React from "react";
 import { Box, Heading, Text, Button, VStack, Container } from "@chakra-ui/react";
 import { useNavigate } from "react-router-dom";
 import { useAppDispatch, useAppSelector } from "store/hooks";
-import { logoutSession, selectIsPrivileged } from "store/slices/authSlice";
+import { logoutSession, selectIsPrivileged, selectUser } from "store/slices/authSlice";
+import { getDefaultLandingPath } from "config/accessPolicy";
 
 export default function AccessDenied() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
   const isPrivileged = useAppSelector(selectIsPrivileged);
+  const authUser = useAppSelector(selectUser);
 
   const handleGoHome = () => {
-    navigate(isPrivileged ? "/owner/dashboard" : "/auth/signin");
+    navigate(isPrivileged ? getDefaultLandingPath(authUser) : "/auth/signin");
   };
 
   return (

@@ -40,8 +40,11 @@ import {
   MdPerson,
   MdShield,
   MdArrowForward,
+  MdAdminPanelSettings,
 } from "react-icons/md";
 import { useAppDispatch, useAppSelector } from "store/hooks";
+import { canAccessPath, isOwnerRole } from "config/accessPolicy";
+import { selectRole, selectUser } from "store/slices/authSlice";
 import {
   fetchTechnicians,
   selectTechnicians,
@@ -76,7 +79,8 @@ const NAVIGATION_ITEMS = [
   { label: "Complaint Management", category: "Operations", path: "/owner/complaints", icon: MdReportProblem },
   { label: "Ratings & Reviews", category: "Operations", path: "/owner/reports-ratings", icon: MdStar },
   { label: "Rewards & Loyalty", category: "Configuration", path: "/owner/rewards", icon: MdCardGiftcard },
-  { label: "Credentials Management", category: "Configuration", path: "/owner/credentials", icon: MdShield },
+  { label: "Admin Permissions", category: "Governance", path: "/owner/permissions", icon: MdAdminPanelSettings },
+  { label: "Credentials Management", category: "Governance", path: "/owner/credentials", icon: MdShield },
   { label: "My Profile & Security", category: "Configuration", path: "/owner/profile", icon: MdPerson },
 ];
 
@@ -164,6 +168,20 @@ export default function CommandPalette({ isOpen, onClose }) {
   const dispatch = useAppDispatch();
   const listRef = useRef(null);
 
+  // Auth subject for screen/role-aware search filtering
+  const authUser = useAppSelector(selectUser);
+  const authRole = useAppSelector(selectRole);
+  const authSubject = authUser || authRole;
+  const isOwner = isOwnerRole(authSubject);
+  const canViewTechs = canAccessPath(authSubject, "/owner/admin-management");
+  const canViewUsers = canAccessPath(authSubject, "/owner/user-management");
+  const canViewBookings = canAccessPath(authSubject, "/owner/scheduling-ops");
+
+  const visibleNavigationItems = useMemo(
+    () => NAVIGATION_ITEMS.filter((item) => canAccessPath(authSubject, item.path)),
+    [authSubject]
+  );
+
   // Redux data selectors
   const reduxTechs = useAppSelector(selectTechnicians) || [];
   const customers = useAppSelector(selectUsersByRole("Customer")) || [];
@@ -176,27 +194,38 @@ export default function CommandPalette({ isOpen, onClose }) {
     return reduxTechs.length > 0 ? reduxTechs : fallbackTechs;
   }, [reduxTechs, fallbackTechs]);
 
-  // Load all system entity data when the palette is opened
+  // Load permitted system entity data only when cache is empty
   useEffect(() => {
     if (isOpen) {
       setQuery("");
       setSelectedIndex(0);
 
       const loadData = async () => {
-        setIsDataLoading(true);
-        try {
-          await Promise.allSettled([
+        const tasks = [];
+        if (canViewTechs && reduxTechs.length === 0 && fallbackTechs.length === 0) {
+          tasks.push(
             dispatch(fetchTechnicians()).unwrap().catch(async () => {
-              // Direct fallback if Redux action encounters issues
               const res = await getAllTechnicians();
               const list = res?.data?.admins || res?.data?.technicians || res?.data || res?.result || [];
               if (Array.isArray(list) && list.length > 0) setFallbackTechs(list);
-            }),
-            dispatch(fetchUsersByRole({ role: "Customer" })),
-            dispatch(fetchProducts()),
-            dispatch(fetchServices()),
-            dispatch(fetchServiceBookings()),
-          ]);
+            })
+          );
+        }
+        if (canViewUsers && customers.length === 0) {
+          tasks.push(dispatch(fetchUsersByRole({ role: "Customer" })));
+        }
+        if (isOwner) {
+          if (products.length === 0) tasks.push(dispatch(fetchProducts()));
+          if (services.length === 0) tasks.push(dispatch(fetchServices()));
+        }
+        if (canViewBookings && bookings.length === 0) {
+          tasks.push(dispatch(fetchServiceBookings()));
+        }
+        if (tasks.length === 0) return;
+
+        setIsDataLoading(true);
+        try {
+          await Promise.allSettled(tasks);
         } finally {
           setIsDataLoading(false);
         }
@@ -204,7 +233,20 @@ export default function CommandPalette({ isOpen, onClose }) {
 
       loadData();
     }
-  }, [isOpen, dispatch]);
+  }, [
+    isOpen,
+    dispatch,
+    canViewTechs,
+    canViewUsers,
+    canViewBookings,
+    isOwner,
+    reduxTechs.length,
+    fallbackTechs.length,
+    customers.length,
+    products.length,
+    services.length,
+    bookings.length,
+  ]);
 
   const bg = useColorModeValue("white", "#1E293B");
   const borderColor = useColorModeValue("gray.200", "gray.700");
@@ -216,9 +258,9 @@ export default function CommandPalette({ isOpen, onClose }) {
   const groupedResults = useMemo(() => {
     const q = query.trim().toLowerCase();
 
-    // 1. If empty query: return frequent navigation pages
+    // 1. If empty query: return frequent permitted navigation pages
     if (!q) {
-      const topPages = NAVIGATION_ITEMS.slice(0, 8).map((item) => ({
+      const topPages = visibleNavigationItems.slice(0, 8).map((item) => ({
         id: `page-${item.path}`,
         title: item.label,
         subtitle: `${item.category} Module`,
@@ -234,7 +276,8 @@ export default function CommandPalette({ isOpen, onClose }) {
     const sections = [];
 
     // 2. Technicians Match (Searching Name, Phone, Email, Location)
-    const matchedTechs = technicians
+    if (canViewTechs) {
+      const matchedTechs = technicians
       .filter((tech) => {
         const name = getTechnicianName(tech).toLowerCase();
         const phone = getTechnicianPhone(tech).toLowerCase();
@@ -275,8 +318,10 @@ export default function CommandPalette({ isOpen, onClose }) {
     if (matchedTechs.length > 0) {
       sections.push({ category: "Technicians", items: matchedTechs });
     }
+    }
 
     // 3. Customers Match (Searching Name, Phone, Email, City)
+    if (canViewUsers) {
     const matchedCustomers = customers
       .filter((cust) => {
         const name = getCustomerName(cust).toLowerCase();
@@ -318,8 +363,10 @@ export default function CommandPalette({ isOpen, onClose }) {
     if (matchedCustomers.length > 0) {
       sections.push({ category: "Customers", items: matchedCustomers });
     }
+    }
 
-    // 4. Products & Services Match
+    // 4. Products & Services Match (Owner-only)
+    if (isOwner) {
     const matchedProducts = products
       .filter((prod) => {
         const name = (prod.name || prod.title || "").toLowerCase();
@@ -378,8 +425,10 @@ export default function CommandPalette({ isOpen, onClose }) {
     if (catalogItems.length > 0) {
       sections.push({ category: "Catalog & Services", items: catalogItems });
     }
+    }
 
     // 5. Bookings Match
+    if (canViewBookings) {
     const matchedBookings = bookings
       .filter((b) => {
         const bId = (b.bookingId || b.id || b._id || "").toString().toLowerCase();
@@ -411,9 +460,10 @@ export default function CommandPalette({ isOpen, onClose }) {
     if (matchedBookings.length > 0) {
       sections.push({ category: "Bookings", items: matchedBookings });
     }
+    }
 
-    // 6. Navigation Pages Match
-    const matchedPages = NAVIGATION_ITEMS.filter(
+    // 6. Navigation Pages Match (permitted only)
+    const matchedPages = visibleNavigationItems.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q)
@@ -432,7 +482,7 @@ export default function CommandPalette({ isOpen, onClose }) {
       sections.push({ category: "Navigation", items: matchedPages });
     }
 
-    // 7. Quick Filter Actions (Always offered for dynamic direct jump)
+    // 7. Quick Filter Actions (permitted modules only)
     const quickActions = [
       {
         id: `act-tech-${q}`,
@@ -474,12 +524,27 @@ export default function CommandPalette({ isOpen, onClose }) {
         icon: FaSearch,
         path: `/owner/scheduling-ops?search=${encodeURIComponent(query)}`,
       },
-    ];
+    ].filter((action) => canAccessPath(authSubject, action.path));
 
-    sections.push({ category: "Quick Actions", items: quickActions });
+    if (quickActions.length > 0) {
+      sections.push({ category: "Quick Actions", items: quickActions });
+    }
 
     return sections;
-  }, [query, technicians, customers, products, services, bookings]);
+  }, [
+    query,
+    technicians,
+    customers,
+    products,
+    services,
+    bookings,
+    visibleNavigationItems,
+    authSubject,
+    canViewTechs,
+    canViewUsers,
+    canViewBookings,
+    isOwner,
+  ]);
 
   // Flattened list for keyboard traversal
   const flattenedItems = useMemo(() => {

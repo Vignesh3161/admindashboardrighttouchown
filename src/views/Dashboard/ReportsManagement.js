@@ -74,6 +74,9 @@ import ErrorState from "components/feedback/ErrorState";
 import { getAllRatings, updateRating, deleteRating } from "../utils/axiosInstance";
 import { useAppSelector } from "store/hooks";
 import { isOwnerRole, selectRole, selectUser } from "store/slices/authSlice";
+import { hasActionPermission } from "config/accessPolicy";
+import { ADMIN_RATING_EVENT } from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 
 const GOLD = "#F59E0B";
 
@@ -84,6 +87,7 @@ export default function ReportsManagement() {
   const currentUser = useAppSelector(selectUser);
   const userRole = useAppSelector(selectRole);
   const isOwner = isOwnerRole(userRole);
+  const canEditRating = isOwner || hasActionPermission(currentUser || { role: userRole }, "ratings", "edit");
 
   const [ratings, setRatings] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -149,6 +153,14 @@ export default function ReportsManagement() {
   useEffect(() => {
     fetchRatings();
   }, [fetchRatings]);
+
+  useAdminLiveSync(
+    [ADMIN_RATING_EVENT],
+    () => {
+      fetchRatings(true);
+    },
+    { debounceMs: 450 }
+  );
 
   const handleManualRefresh = async () => {
     try {
@@ -774,15 +786,17 @@ export default function ReportsManagement() {
                                   aria-label="View review"
                                 />
                               </Tooltip>
-                              <Tooltip label="Edit rating score / comment" hasArrow>
-                                <IconButton
-                                  size="xs"
-                                  variant="ghost"
-                                  icon={<FaEdit size={11} />}
-                                  onClick={() => handleOpenEdit(r)}
-                                  aria-label="Edit review"
-                                />
-                              </Tooltip>
+                              {canEditRating && (
+                                <Tooltip label="Edit rating score / comment" hasArrow>
+                                  <IconButton
+                                    size="xs"
+                                    variant="ghost"
+                                    icon={<FaEdit size={11} />}
+                                    onClick={() => handleOpenEdit(r)}
+                                    aria-label="Edit review"
+                                  />
+                                </Tooltip>
+                              )}
                               {isOwner && (
                                 <Tooltip label="Delete rating record" hasArrow>
                                   <IconButton
@@ -874,13 +888,15 @@ export default function ReportsManagement() {
                         <Button size="xs" variant="outline" leftIcon={<FaEye size={10} />} onClick={() => handleOpenDetail(r)}>
                           Details
                         </Button>
-                        <IconButton
-                          size="xs"
-                          variant="ghost"
-                          icon={<FaEdit size={10} />}
-                          onClick={() => handleOpenEdit(r)}
-                          aria-label="Edit"
-                        />
+                        {canEditRating && (
+                          <IconButton
+                            size="xs"
+                            variant="ghost"
+                            icon={<FaEdit size={10} />}
+                            onClick={() => handleOpenEdit(r)}
+                            aria-label="Edit"
+                          />
+                        )}
                         {isOwner && (
                           <IconButton
                             size="xs"

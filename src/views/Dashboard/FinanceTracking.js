@@ -43,6 +43,8 @@ import StatusBadge from "components/common/StatusBadge";
 import { TableSkeleton } from "components/common";
 import TransactionDetailDrawer from "components/Finance/TransactionDetailDrawer";
 import { resolveLedgerPenaltyRupees } from "components/TechnicianPayouts/payoutPenalty";
+import { ADMIN_BOOKING_EVENT, ADMIN_FINANCE_EVENT } from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 
 import { safeJsonParse } from "utils/jsonUtils";
 import {
@@ -335,6 +337,17 @@ export default function FinanceTracking() {
       fetchPayments();
     }
   }, [currentUser, activeTab, fetchPayments]);
+
+  useAdminLiveSync(
+    [ADMIN_FINANCE_EVENT, ADMIN_BOOKING_EVENT],
+    () => {
+      if (!currentUser) return;
+      fetchSummary();
+      if (activeTab === 0) fetchBreakdown();
+      if (activeTab === 1) fetchPayments();
+    },
+    { debounceMs: 600, enabled: Boolean(currentUser) }
+  );
 
   useEffect(() => {
     setBreakdownPage(1);

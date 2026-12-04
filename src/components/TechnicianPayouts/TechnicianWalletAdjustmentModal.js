@@ -19,12 +19,14 @@ import {
   InputLeftElement,
   Select,
   SimpleGrid,
+  Switch,
   Text,
+  Textarea,
   VStack,
   useColorMode,
 } from "@chakra-ui/react";
 import { FaRupeeSign, FaWallet } from "react-icons/fa";
-import { technicianWalletTransaction } from "api/wallet";
+import { createTechnicianPenalty, technicianWalletTransaction } from "api/wallet";
 import { parseRupeesToPaise } from "utils/money";
 import { formatInr } from "./FinancialBreakdown";
 import TechnicianSearchCombobox from "./TechnicianSearchCombobox";
@@ -40,6 +42,15 @@ const SOURCE_LABELS = {
   penalty: "Penalty",
   adjustment: "Adjustment",
 };
+
+const PENALTY_CATEGORY_OPTIONS = [
+  { value: "LATE_ARRIVAL", label: "Late Arrival" },
+  { value: "NO_SHOW", label: "No Show" },
+  { value: "DAMAGE_CLAIM", label: "Damage Claim" },
+  { value: "UNIFORM_KIT", label: "Uniform / Kit Deduction" },
+  { value: "ADVANCE_RECOVERY", label: "Advance Recovery" },
+  { value: "OTHER", label: "Other" },
+];
 
 const resolveSourceType = (value) => {
   const option = SOURCE_OPTIONS.find((item) => item.value === value);
@@ -70,6 +81,9 @@ export default function TechnicianWalletAdjustmentModal({
   const [type, setType] = useState(resolveSourceType(safeInitialSource));
   const [amountRupees, setAmountRupees] = useState("");
   const [reason, setReason] = useState("");
+  const [penaltyCategory, setPenaltyCategory] = useState("OTHER");
+  const [gstApplicable, setGstApplicable] = useState(false);
+  const [bookingId, setBookingId] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const submittingRef = useRef(false);
@@ -86,18 +100,38 @@ export default function TechnicianWalletAdjustmentModal({
       setType(resolveSourceType(nextSource));
       setAmountRupees("");
       setReason("");
+      setPenaltyCategory("OTHER");
+      setGstApplicable(false);
+      setBookingId("");
       setIsSubmitting(false);
       setErrorMsg("");
     }
   }, [isOpen, initialTechnicianId, initialSource]);
 
   const amountPaise = parseRupeesToPaise(amountRupees);
+  const isPenalty = source === "penalty";
+  const penaltyGstPaise =
+    isPenalty && gstApplicable && amountPaise
+      ? Math.round((amountPaise * 1800) / 10000)
+      : 0;
+  const totalDebitPaise = (amountPaise || 0) + penaltyGstPaise;
   const reasonRequired = source !== "bonus";
   const isDebit = type === "debit";
   const selectedTech = technicians.find(
     (tech) =>
       String(tech._id || tech.id || tech.technicianId) === String(selectedTechId)
   );
+  const selectedTechAvailablePaise =
+    selectedTech?.availableBalancePaise ??
+    (selectedTech?.walletBalance != null
+      ? Math.round(Number(selectedTech.walletBalance) * 100)
+      : null);
+  const projectedDeficitPaise =
+    isPenalty &&
+    selectedTechAvailablePaise != null &&
+    totalDebitPaise > selectedTechAvailablePaise
+      ? totalDebitPaise - selectedTechAvailablePaise
+      : 0;
   const selectedTechName =
     selectedTech?.name ||
     (selectedTech?.userId?.fname
@@ -112,6 +146,9 @@ export default function TechnicianWalletAdjustmentModal({
     } else {
       setType("credit");
     }
+    if (nextSource !== "penalty") {
+      setGstApplicable(false);
+    }
   };
 
   const handleSubmit = async (event) => {
@@ -119,7 +156,7 @@ export default function TechnicianWalletAdjustmentModal({
     if (submittingRef.current) return;
     setErrorMsg("");
 
-    if (!isOwner) {
+    if (!isOwner && !isPenalty) {
       setErrorMsg("Owner access is required for manual wallet adjustments.");
       return;
     }
@@ -131,12 +168,14 @@ export default function TechnicianWalletAdjustmentModal({
       setErrorMsg("Enter a valid amount greater than ₹0 (up to two decimals).");
       return;
     }
-    if (reasonRequired && !reason.trim()) {
+    if (isPenalty && reason.trim().length < 5) {
       setErrorMsg(
-        source === "penalty"
-          ? "A reason is required for penalty debits."
-          : "A reason is required for manual adjustments."
+        "A passbook note of at least 5 characters is required for penalties/deductions."
       );
+      return;
+    }
+    if (reasonRequired && !reason.trim()) {
+      setErrorMsg("A reason is required for manual adjustments.");
       return;
     }
 
@@ -144,23 +183,33 @@ export default function TechnicianWalletAdjustmentModal({
     setIsSubmitting(true);
 
     try {
-      const payload = {
-        technicianId: selectedTechId,
-        amountPaise,
-        type,
-        source,
-        reason: reason.trim() || undefined,
-      };
-      const { data, error } = await technicianWalletTransaction(payload);
+      const { data, error } = isPenalty
+        ? await createTechnicianPenalty(selectedTechId, {
+            category: penaltyCategory,
+            baseAmountPaise: amountPaise,
+            gstApplicable,
+            bookingId: bookingId.trim() || undefined,
+            description: reason.trim(),
+          })
+        : await technicianWalletTransaction({
+            technicianId: selectedTechId,
+            amountPaise,
+            type,
+            source,
+            reason: reason.trim() || undefined,
+          });
 
       if (error) {
         setErrorMsg(error);
         return;
       }
 
+      const appliedPaise = isPenalty ? totalDebitPaise : amountPaise;
       toast({
-        title: `${SOURCE_LABELS[source]} ${isDebit ? "debited" : "credited"}`,
-        description: `${formatInr(amountPaise)} ${isDebit ? "debited from" : "credited to"} ${selectedTechName}'s wallet.`,
+        title: isPenalty
+          ? "Penalty / deduction applied"
+          : `${SOURCE_LABELS[source]} ${isDebit ? "debited" : "credited"}`,
+        description: `${formatInr(appliedPaise)} ${isDebit ? "debited from" : "credited to"} ${selectedTechName}'s wallet.`,
         status: "success",
         duration: 4000,
         isClosable: true,
@@ -313,9 +362,47 @@ export default function TechnicianWalletAdjustmentModal({
           </FormControl>
         </SimpleGrid>
 
+        {isPenalty && (
+          <SimpleGrid columns={{ base: 1, md: 2 }} spacing={3}>
+            <FormControl isRequired>
+              <FormLabel fontSize="xs" fontWeight="700">
+                Penalty / Deduction Category
+              </FormLabel>
+              <Select
+                borderRadius="10px"
+                value={penaltyCategory}
+                onChange={(e) => setPenaltyCategory(e.target.value)}
+                isDisabled={isSubmitting}
+                fontWeight="600"
+              >
+                {PENALTY_CATEGORY_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+            </FormControl>
+
+            <FormControl>
+              <FormLabel fontSize="xs" fontWeight="700">
+                Linked Booking ID (optional)
+              </FormLabel>
+              <Input
+                borderRadius="10px"
+                placeholder="MongoDB Booking ObjectId"
+                value={bookingId}
+                onChange={(e) => setBookingId(e.target.value)}
+                isDisabled={isSubmitting}
+                fontFamily="mono"
+                fontSize="xs"
+              />
+            </FormControl>
+          </SimpleGrid>
+        )}
+
         <FormControl isRequired>
           <FormLabel fontSize="xs" fontWeight="700">
-            Amount (₹)
+            {isPenalty ? "Base Amount (₹)" : "Amount (₹)"}
           </FormLabel>
           <InputGroup size="md">
             <InputLeftElement pointerEvents="none">
@@ -334,38 +421,87 @@ export default function TechnicianWalletAdjustmentModal({
             />
           </InputGroup>
           <FormHelperText fontSize="2xs">
-            {amountPaise
-              ? `${isDebit ? "Debit" : "Credit"} of ${formatInr(amountPaise)}`
-              : "Enter an amount with up to two decimal places."}
+            {isPenalty && amountPaise
+              ? `Base ${formatInr(amountPaise)}${
+                  gstApplicable ? ` + 18% GST (${formatInr(penaltyGstPaise)}) = Total Debit ${formatInr(totalDebitPaise)}` : ` = Total Debit ${formatInr(totalDebitPaise)}`
+                }`
+              : amountPaise
+                ? `${isDebit ? "Debit" : "Credit"} of ${formatInr(amountPaise)}`
+                : "Enter an amount with up to two decimal places."}
           </FormHelperText>
         </FormControl>
 
+        {isPenalty && (
+          <HStack
+            justify="space-between"
+            p={3}
+            borderRadius="10px"
+            border="1px solid"
+            borderColor={isDark ? "gray.700" : "gray.200"}
+            bg={isDark ? "gray.900" : "gray.50"}
+          >
+            <VStack align="start" spacing={0}>
+              <Text fontSize="xs" fontWeight="700">
+                Apply 18% GST (kits / physical goods)
+              </Text>
+              <Text fontSize="2xs" color="gray.500">
+                Adds 18% GST to base deduction amount for passbook invoice tracking
+              </Text>
+            </VStack>
+            <Switch
+              colorScheme="teal"
+              isChecked={gstApplicable}
+              onChange={(e) => setGstApplicable(e.target.checked)}
+              isDisabled={isSubmitting}
+            />
+          </HStack>
+        )}
+
         <FormControl isRequired={reasonRequired}>
           <FormLabel fontSize="xs" fontWeight="700">
-            Reason {reasonRequired ? "(required, audited)" : "(optional)"}
+            {isPenalty
+              ? "Passbook Description / Note (required, min 5 chars)"
+              : `Reason ${reasonRequired ? "(required, audited)" : "(optional)"}`}
           </FormLabel>
-          <Input
-            borderRadius="10px"
-            placeholder={
-              source === "penalty"
-                ? "e.g. Customer complaint penalty"
-                : "e.g. Manual correction / bonus"
-            }
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            isDisabled={isSubmitting}
-            fontWeight="600"
-          />
+          {isPenalty ? (
+            <Textarea
+              borderRadius="10px"
+              rows={2}
+              placeholder="e.g. Late arrival by 45 mins on job #BK-1024 or Safety Kit issued"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              isDisabled={isSubmitting}
+              fontWeight="600"
+            />
+          ) : (
+            <Input
+              borderRadius="10px"
+              placeholder="e.g. Manual correction / bonus"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              isDisabled={isSubmitting}
+              fontWeight="600"
+            />
+          )}
         </FormControl>
 
-        {source === "penalty" && (
+        {projectedDeficitPaise > 0 && (
+          <Alert status="error" variant="subtle" borderRadius="10px" alignItems="flex-start">
+            <AlertIcon mt={0.5} />
+            <AlertDescription fontSize="xs">
+              Selected technician only has {formatInr(selectedTechAvailablePaise)} available.
+              Applying {formatInr(totalDebitPaise)} will create {formatInr(projectedDeficitPaise)} in
+              negative dues (`outstandingDuesPaise`), automatically recovered from future jobs.
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {isPenalty && (
           <Alert status="warning" borderRadius="10px" alignItems="flex-start">
             <AlertIcon mt={0.5} />
             <AlertDescription fontSize="xs">
-              Penalty debits deduct from available balance first. If the balance
-              is insufficient, the remainder is added to outstanding dues and
-              recovered from future earnings. Identical amount/source/type
-              submissions are deduplicated by the server.
+              Structured penalties debit available balance first, move any excess to outstanding dues,
+              append an immutable passbook row (`PEN-...`), and send an instant push notification.
             </AlertDescription>
           </Alert>
         )}

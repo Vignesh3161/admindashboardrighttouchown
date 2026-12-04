@@ -27,7 +27,7 @@ import {
   FaTimesCircle,
   FaUndoAlt,
 } from "react-icons/fa";
-import { rejectWithdrawal } from "api/wallet";
+import { rejectWithdrawal, cancelWithdrawal } from "api/wallet";
 import { formatInr } from "./FinancialBreakdown";
 
 const REJECTION_PRESETS = [
@@ -39,12 +39,21 @@ const REJECTION_PRESETS = [
   "Incomplete KYC documentation submitted",
 ];
 
+const CANCEL_PRESETS = [
+  "Cancelled by admin before bank transfer",
+  "Technician requested cancellation",
+  "Duplicate payout request",
+  "Incorrect payout amount or beneficiary details",
+];
+
 export default function RejectWithdrawalModal({
   isOpen,
   onClose,
   withdrawal,
   onSuccess,
+  mode = "reject",
 }) {
+  const isCancel = mode === "cancel";
   const toast = useAppToast();
   const { colorMode } = useColorMode();
   const isDark = colorMode === "dark";
@@ -57,6 +66,7 @@ export default function RejectWithdrawalModal({
   const requestedPaise =
     withdrawal?.requestedAmountPaise ??
     withdrawal?.amountPaise ??
+    withdrawal?.financials?.requestedAmountPaise ??
     (withdrawal?.amount ? Math.round(withdrawal.amount * 100) : 0);
 
   useEffect(() => {
@@ -74,14 +84,15 @@ export default function RejectWithdrawalModal({
 
     const trimmed = reason.trim();
     if (trimmed.length < 5) {
-      setErrorMsg("A rejection reason of at least 5 characters is required.");
+      setErrorMsg(`A ${isCancel ? "cancellation" : "rejection"} reason of at least 5 characters is required.`);
       return;
     }
 
     submittingRef.current = true;
     setIsSubmitting(true);
     try {
-      const { data, error } = await rejectWithdrawal(withdrawal._id, {
+      const action = isCancel ? cancelWithdrawal : rejectWithdrawal;
+      const { data, error } = await action(withdrawal._id, {
         reason: trimmed,
         adminNote: trimmed,
       });
@@ -93,8 +104,8 @@ export default function RejectWithdrawalModal({
       }
 
       toast({
-        title: "Withdrawal Rejected",
-        description: `Rejected withdrawal #${withdrawal._id}. ${formatInr(
+        title: isCancel ? "Withdrawal Cancelled" : "Withdrawal Rejected",
+        description: `${isCancel ? "Cancelled" : "Rejected"} withdrawal #${withdrawal._id}. ${formatInr(
           requestedPaise
         )} has been released back to the technician's available balance.`,
         status: "info",
@@ -153,7 +164,7 @@ export default function RejectWithdrawalModal({
             </Flex>
             <Box>
               <Text fontSize="lg" fontWeight="800">
-                Reject Withdrawal Request
+                {isCancel ? "Cancel Withdrawal / Payout" : "Reject Withdrawal Request"}
               </Text>
               <Text fontSize="xs" color="red.200" fontFamily="mono">
                 Withdrawal #{withdrawal?._id} • {techName}
@@ -168,14 +179,14 @@ export default function RejectWithdrawalModal({
             fontSize="2xs"
             fontWeight="800"
           >
-            DECLINE & REFUND
+            {isCancel ? "CANCEL & REFUND" : "DECLINE & REFUND"}
           </Badge>
         </HStack>
       }
       footer={
         <HStack spacing={3} justify="space-between" w="full">
           <Text fontSize="xs" color="gray.500">
-            Funds will immediately return to technician's active balance.
+            {isCancel ? "The payout will be cancelled and the reserved amount returned to the technician's wallet." : "Funds will immediately return to technician's active balance."}
           </Text>
           <HStack spacing={3}>
             <Button size="md" variant="ghost" onClick={onClose} isDisabled={isSubmitting}>
@@ -190,10 +201,10 @@ export default function RejectWithdrawalModal({
               px={6}
               onClick={handleSubmit}
               isLoading={isSubmitting}
-              loadingText="Rejecting..."
+              loadingText={isCancel ? "Cancelling..." : "Rejecting..."}
               isDisabled={reason.trim().length < 5 || isSubmitting}
             >
-              Confirm Rejection & Refund ({formatInr(requestedPaise)})
+              {isCancel ? "Confirm Cancellation & Refund" : "Confirm Rejection & Refund"} ({formatInr(requestedPaise)})
             </Button>
           </HStack>
         </HStack>
@@ -208,7 +219,7 @@ export default function RejectWithdrawalModal({
               Immediate Escrow Balance Restoration
             </AlertTitle>
             <AlertDescription fontSize="xs" color="blue.800">
-              Upon rejection, the reserved balance of <strong>{formatInr(requestedPaise)}</strong> will be immediately unblocked and credited back to the technician's available wallet balance.
+              Upon {isCancel ? "cancellation" : "rejection"}, the reserved balance of <strong>{formatInr(requestedPaise)}</strong> will be immediately unblocked and credited back to the technician's available wallet balance.
             </AlertDescription>
           </Box>
         </Alert>
@@ -254,10 +265,10 @@ export default function RejectWithdrawalModal({
         {/* Rejection Preset Chips */}
         <Box>
           <Text fontSize="xs" fontWeight="800" textTransform="uppercase" letterSpacing="0.5px" color="gray.600" mb={2}>
-            Common Rejection Reasons (Click to Apply)
+            {isCancel ? "Common Cancellation Reasons (Click to Apply)" : "Common Rejection Reasons (Click to Apply)"}
           </Text>
           <Wrap spacing={2}>
-            {REJECTION_PRESETS.map((preset) => (
+            {(isCancel ? CANCEL_PRESETS : REJECTION_PRESETS).map((preset) => (
               <WrapItem key={preset}>
                 <Button
                   size="xs"
@@ -277,13 +288,13 @@ export default function RejectWithdrawalModal({
         {/* Mandatory Reason Textarea */}
         <FormControl isRequired isInvalid={reason.length > 0 && reason.trim().length < 5}>
           <FormLabel fontSize="xs" fontWeight="800" textTransform="uppercase" letterSpacing="0.5px">
-            Detailed Reason for Rejection (Visible to Technician)
+            Detailed Reason for {isCancel ? "Cancellation" : "Rejection"} (Visible to Technician)
           </FormLabel>
           <Textarea
             size="md"
             borderRadius="10px"
             rows={4}
-            placeholder="Explain the specific reason for rejecting this payout request..."
+            placeholder={isCancel ? "Explain why this payout is being cancelled..." : "Explain the specific reason for rejecting this payout request..."}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             isDisabled={isSubmitting}
@@ -308,4 +319,5 @@ RejectWithdrawalModal.propTypes = {
   onClose: PropTypes.func.isRequired,
   withdrawal: PropTypes.object,
   onSuccess: PropTypes.func,
+  mode: PropTypes.oneOf(["reject", "cancel"]),
 };

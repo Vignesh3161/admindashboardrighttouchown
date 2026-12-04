@@ -74,6 +74,8 @@ import {
   listRefunds,
   retryRefund,
 } from "api/refundsComplaints";
+import { ADMIN_FINANCE_EVENT } from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 
 const BRAND = "#008080";
 
@@ -255,6 +257,14 @@ export default function AdminPayments() {
   useEffect(() => {
     loadRefunds();
   }, [loadRefunds]);
+
+  useAdminLiveSync(
+    [ADMIN_FINANCE_EVENT],
+    () => {
+      loadRefunds();
+    },
+    { debounceMs: 500 }
+  );
 
   useEffect(() => {
     setPage(1);

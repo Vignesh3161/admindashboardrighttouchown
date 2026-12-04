@@ -14,7 +14,6 @@ import {
   Box,
   Flex,
   Badge,
-  Spinner,
   Center,
   Icon,
   Accordion,
@@ -27,6 +26,9 @@ import {
   AlertIcon,
   Tooltip,
   IconButton,
+  Link,
+  Image,
+  Divider,
 } from "@chakra-ui/react";
 import {
   FaUser,
@@ -41,12 +43,16 @@ import {
   FaChevronRight,
   FaCopy,
   FaCheck,
+  FaExternalLinkAlt,
+  FaExclamationTriangle,
+  FaBriefcase,
 } from "react-icons/fa";
 import { useAppToast } from "components/feedback";
 import { getWithdrawalDetails } from "api/wallet";
 import PayoutStatusBadge from "./PayoutStatusBadge";
 import { DrawerSkeleton } from "components/common";
-import FinancialBreakdown from "./FinancialBreakdown";
+import FinancialBreakdown, { formatInr } from "./FinancialBreakdown";
+import { normalizeWithdrawal } from "./withdrawalNormalize";
 
 export default function WithdrawalDetailsDrawer({
   isOpen,
@@ -57,6 +63,7 @@ export default function WithdrawalDetailsDrawer({
   onOpenRecordTransfer,
   onOpenApprove,
   onOpenReject,
+  onOpenCancel,
   onViewReceipt,
   onOpenTechnicianProfile,
   onRevertPaid,
@@ -87,7 +94,7 @@ export default function WithdrawalDetailsDrawer({
       if (error) {
         setErrorMsg(error);
       } else {
-        setDetails(data?.result || data);
+        setDetails(normalizeWithdrawal(data?.result || data));
       }
     } catch (err) {
       setErrorMsg(err.message || "Failed to load withdrawal details.");
@@ -97,6 +104,7 @@ export default function WithdrawalDetailsDrawer({
   };
 
   const status = details?.status || "pending";
+  const isCancelled = status === "cancelled" || status === "rejected";
   const tech = details?.technician || {};
   const fin = details?.financials || {};
   const bank = details?.bankDetails || {};
@@ -211,7 +219,7 @@ export default function WithdrawalDetailsDrawer({
                 </Text>
                 <HStack spacing={1} justify="space-between" fontSize="3xs" fontWeight="700">
                   <Badge
-                    colorScheme={status === "rejected" ? "red" : "green"}
+                    colorScheme={isCancelled ? "red" : "green"}
                     px={2}
                     py={0.5}
                     borderRadius="full"
@@ -221,7 +229,7 @@ export default function WithdrawalDetailsDrawer({
                   <Icon as={FaChevronRight} color="gray.400" boxSize={2.5} />
                   <Badge
                     colorScheme={
-                      status === "rejected"
+                      isCancelled
                         ? "gray"
                         : status === "approved" || status === "paid"
                         ? "green"
@@ -465,8 +473,134 @@ export default function WithdrawalDetailsDrawer({
                 </VStack>
               </Box>
 
+              {/* Pre-Payout Context (FY ₹5L check, Last 5 Penalties, Last 5 Jobs) */}
+              {details.prePayoutContext && (
+                <Box
+                  p={4}
+                  borderRadius="14px"
+                  bg={isDark ? "gray.800" : "orange.50"}
+                  border="1px solid"
+                  borderColor={
+                    details.prePayoutContext.fyTdsThresholdCrossed
+                      ? "orange.400"
+                      : isDark
+                        ? "gray.700"
+                        : "orange.200"
+                  }
+                >
+                  <Flex justify="space-between" align="center" mb={2.5} flexWrap="wrap" gap={2}>
+                    <HStack spacing={2}>
+                      <Icon as={FaExclamationTriangle} color="orange.500" />
+                      <Text fontSize="xs" fontWeight="700">
+                        Pre-Payout Verification ({details.prePayoutContext.fyLabel})
+                      </Text>
+                    </HStack>
+                    <Badge
+                      colorScheme={
+                        details.prePayoutContext.fyTdsThresholdCrossed ? "red" : "green"
+                      }
+                      fontSize="2xs"
+                    >
+                      {details.prePayoutContext.fyTdsThresholdCrossed
+                        ? "FY ₹5L+ TDS CHECK"
+                        : "BELOW ₹5L FY LIMIT"}
+                    </Badge>
+                  </Flex>
+
+                  <HStack justify="space-between" fontSize="xs" mb={3}>
+                    <Text color="gray.500">FY Cumulative Gross Earnings:</Text>
+                    <Text fontWeight="800">
+                      {formatInr(details.prePayoutContext.fyCumulativeEarningsPaise || 0)}
+                    </Text>
+                  </HStack>
+
+                  <Divider mb={2.5} borderColor={isDark ? "gray.700" : "orange.200"} />
+
+                  <Text fontSize="2xs" fontWeight="800" color="gray.500" textTransform="uppercase" mb={1.5}>
+                    Last {details.prePayoutContext.recentPenalties?.length || 0} Penalties
+                  </Text>
+                  {details.prePayoutContext.recentPenalties?.length > 0 ? (
+                    <VStack spacing={1.5} align="stretch" mb={3}>
+                      {details.prePayoutContext.recentPenalties.map((pen, idx) => (
+                        <HStack
+                          key={pen._id || idx}
+                          justify="space-between"
+                          fontSize="2xs"
+                          p={2}
+                          borderRadius="8px"
+                          bg={isDark ? "gray.900" : "white"}
+                        >
+                          <Box maxW="68%">
+                            <HStack spacing={1.5}>
+                              <Badge colorScheme="red" fontSize="3xs">
+                                {pen.category || "PENALTY"}
+                              </Badge>
+                              {pen.referenceCode && (
+                                <Text fontFamily="mono" color="gray.500">
+                                  {pen.referenceCode}
+                                </Text>
+                              )}
+                            </HStack>
+                            <Text noOfLines={1} color="gray.600" mt={0.5}>
+                              {pen.description}
+                            </Text>
+                          </Box>
+                          <Text fontWeight="800" color="red.500">
+                            -{formatInr(pen.amountPaise || 0)}
+                          </Text>
+                        </HStack>
+                      ))}
+                    </VStack>
+                  ) : (
+                    <Text fontSize="2xs" color="gray.500" mb={3}>
+                      No recent penalties on record.
+                    </Text>
+                  )}
+
+                  <HStack spacing={1.5} mb={1.5}>
+                    <Icon as={FaBriefcase} color="teal.500" boxSize={3} />
+                    <Text fontSize="2xs" fontWeight="800" color="gray.500" textTransform="uppercase">
+                      Last {details.prePayoutContext.recentJobs?.length || 0} Completed Jobs
+                    </Text>
+                  </HStack>
+                  {details.prePayoutContext.recentJobs?.length > 0 ? (
+                    <VStack spacing={1.5} align="stretch">
+                      {details.prePayoutContext.recentJobs.map((job, idx) => (
+                        <HStack
+                          key={job.bookingId || idx}
+                          justify="space-between"
+                          fontSize="2xs"
+                          p={2}
+                          borderRadius="8px"
+                          bg={isDark ? "gray.900" : "white"}
+                        >
+                          <Box maxW="68%">
+                            <Text fontWeight="700" noOfLines={1}>
+                              {job.serviceName || "Service"}
+                            </Text>
+                            <Text color="gray.500">
+                              {job.completedAt
+                                ? new Date(job.completedAt).toLocaleDateString("en-IN")
+                                : ""}
+                              {job.paymentStatus ? ` · ${job.paymentStatus}` : ""}
+                            </Text>
+                          </Box>
+                          <Text fontWeight="800" color="teal.600">
+                            +{formatInr(job.technicianAmountPaise || 0)}
+                          </Text>
+                        </HStack>
+                      ))}
+                    </VStack>
+                  ) : (
+                    <Text fontSize="2xs" color="gray.500">
+                      No recently completed jobs.
+                    </Text>
+                  )}
+                </Box>
+              )}
+
               {/* Transfer Details (If processed/paid) */}
-              {(details.utr || status === "paid") && (
+              {(details.utr || details.payoutCode || status === "paid") && (
                 <Box
                   p={4}
                   borderRadius="14px"
@@ -481,6 +615,14 @@ export default function WithdrawalDetailsDrawer({
                     </Text>
                   </HStack>
                   <VStack spacing={1.5} align="stretch" fontSize="xs">
+                    {details.payoutCode && (
+                      <HStack justify="space-between">
+                        <Text color="gray.500">Payout Code:</Text>
+                        <Text fontWeight="700" fontFamily="mono">
+                          {details.payoutCode}
+                        </Text>
+                      </HStack>
+                    )}
                     <HStack justify="space-between">
                       <Text color="gray.500">UTR / Reference:</Text>
                       <Text fontWeight="800" fontFamily="mono" color="green.700">
@@ -499,6 +641,35 @@ export default function WithdrawalDetailsDrawer({
                         {timestamps.paidAt ? new Date(timestamps.paidAt).toLocaleString("en-IN") : "N/A"}
                       </Text>
                     </HStack>
+                    {details.proofUrl && (
+                      <Box pt={1}>
+                        <HStack justify="space-between">
+                          <Text color="gray.500">Receipt Proof:</Text>
+                          <Link
+                            href={details.proofUrl}
+                            isExternal
+                            color="teal.600"
+                            fontWeight="700"
+                            display="inline-flex"
+                            alignItems="center"
+                            gap={1}
+                          >
+                            View Receipt <FaExternalLinkAlt size={10} />
+                          </Link>
+                        </HStack>
+                        {/\.(png|jpe?g|webp|gif)(\?|$)/i.test(details.proofUrl) && (
+                          <Image
+                            mt={2}
+                            src={details.proofUrl}
+                            alt="Payout receipt proof"
+                            maxH="120px"
+                            borderRadius="8px"
+                            border="1px solid"
+                            borderColor="green.200"
+                          />
+                        )}
+                      </Box>
+                    )}
                   </VStack>
                 </Box>
               )}
@@ -688,7 +859,6 @@ export default function WithdrawalDetailsDrawer({
                   )
                 )}
 
-                {/* Quick Action: Reject (if pending/requested/approved) */}
                 {(status === "pending" || status === "requested" || status === "approved") && (
                   <Button
                     size="sm"
@@ -697,10 +867,11 @@ export default function WithdrawalDetailsDrawer({
                     fontWeight="700"
                     onClick={() => {
                       onClose();
-                      onOpenReject && onOpenReject(details);
+                      const handler = onOpenCancel || onOpenReject;
+                      handler && handler(details);
                     }}
                   >
-                    Reject
+                    {status === "approved" ? "Cancel Payout" : "Cancel Request"}
                   </Button>
                 )}
               </>

@@ -46,11 +46,17 @@ import {
   FaTimes,
 } from "react-icons/fa";
 import { useAppToast } from "components/feedback";
-import { getEligibleTechnicians, reassignScheduledPoolJob } from "api/scheduling";
+import {
+  getEligibleTechnicians,
+  reassignBooking,
+  releaseBookingTechnician,
+} from "api/scheduling";
 import {
   formatFriendlyAddress,
   formatFriendlyDateTime,
+  getBookingSlaStatus,
   getBookingTechnicianInfo,
+  getBookingTypeMeta,
   normalizeEligibleTechniciansResponse,
   isTechnicianWithinRadius,
 } from "./schedulingFormatters";
@@ -64,8 +70,36 @@ const REASON_COLOR_SCHEMES = {
   DISTRICT_PERMISSION_DENIED: "purple",
   SERVICE_SKILL_MISSING: "gray",
   TECHNICIAN_NOT_VERIFIED: "yellow",
-  GPS_STALE: "gray",
+  GPS_STALE: "orange",
+  NO_FRESH_GPS: "orange",
+  GPS_REQUIRED: "orange",
   MISSING_LOCATION: "gray",
+};
+
+const REASON_LABELS = {
+  NO_FRESH_GPS: "No recent GPS",
+  GPS_REQUIRED: "GPS required",
+  GPS_STALE: "GPS stale",
+};
+
+const formatRelativeIstTime = (dateVal) => {
+  if (!dateVal) return null;
+  const dt = new Date(dateVal);
+  if (Number.isNaN(dt.getTime())) return null;
+  const diffSec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+  let relative;
+  if (diffSec < 60) relative = `${diffSec}s ago`;
+  else if (diffSec < 3600) relative = `${Math.floor(diffSec / 60)}m ago`;
+  else if (diffSec < 86400) relative = `${Math.floor(diffSec / 3600)}h ago`;
+  else relative = `${Math.floor(diffSec / 86400)}d ago`;
+
+  const ist = dt.toLocaleTimeString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+  return `${relative} (${ist} IST)`;
 };
 
 const getReasonColorScheme = (reason) => {
@@ -73,16 +107,20 @@ const getReasonColorScheme = (reason) => {
   if (REASON_COLOR_SCHEMES[key]) return REASON_COLOR_SCHEMES[key];
   if (key.includes("SLOT") || key.includes("CONFLICT")) return "red";
   if (key.includes("RADIUS") || key.includes("RANGE")) return "orange";
+  if (key.includes("GPS")) return "orange";
   if (key.includes("PERMISSION") || key.includes("ZONE")) return "purple";
   if (key.includes("ACTIVE") || key.includes("BUSY")) return "blue";
   return "gray";
 };
 
-const formatReason = (reason) =>
-  String(reason || "")
+const formatReason = (reason) => {
+  const key = String(reason || "").toUpperCase();
+  if (REASON_LABELS[key]) return REASON_LABELS[key];
+  return String(reason || "")
     .replace(/_/g, " ")
     .toLowerCase()
     .replace(/\b\w/g, (character) => character.toUpperCase());
+};
 
 export default function EmergencyReassignModal({
   isOpen,
@@ -146,11 +184,11 @@ export default function EmergencyReassignModal({
       const { eligible, ineligible } = normalizeEligibleTechniciansResponse(
         data,
         currentTechId,
-        { radiusOnly: true }
+        { radiusOnly: false }
       );
 
       const radiusEligible = (eligible || []).filter(isTechnicianWithinRadius);
-      const radiusIneligible = (ineligible || []).filter(isTechnicianWithinRadius);
+      const radiusIneligible = ineligible || [];
 
       setCandidates(radiusEligible);
       setIneligibleCandidates(radiusIneligible);
@@ -242,15 +280,15 @@ export default function EmergencyReassignModal({
 
     try {
       setSubmitting(true);
-      const { error: swapError } = await reassignScheduledPoolJob(bookingId, {
+      const { error: swapError } = await reassignBooking(bookingId, {
         toTechnicianId: selectedTechId,
         reason: reason.trim(),
       });
       if (swapError) throw new Error(swapError);
 
       toast({
-        title: "Technician Swap Completed",
-        description: "Replacement technician assigned and previous slot cleanly released.",
+        title: "Technician Reassigned",
+        description: "Replacement technician assigned and previous assignment released.",
         status: "success",
         duration: 3500,
         isClosable: true,
@@ -271,6 +309,42 @@ export default function EmergencyReassignModal({
     }
   };
 
+  const handleReleaseOnly = async () => {
+    if (!bookingId) return;
+    try {
+      setSubmitting(true);
+      const { error: relErr } = await releaseBookingTechnician(bookingId, {
+        reason: reason.trim() || "Technician unresponsive — released by admin",
+      });
+      if (relErr) throw new Error(relErr);
+
+      toast({
+        title: isInstantBooking ? "Released & Re-broadcasted" : "Technician Released to Pool",
+        description: isInstantBooking
+          ? "Booking reopened and broadcasted to nearby technicians."
+          : "Booking returned to Scheduled Pool for technician claim.",
+        status: "success",
+        duration: 3500,
+        isClosable: true,
+      });
+
+      if (onReassignSuccess) onReassignSuccess();
+      onClose();
+    } catch (err) {
+      toast.error(err, {
+        title: "Release Failed",
+        description: err?.message || "Could not release current technician.",
+        duration: 4000,
+        isClosable: true,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const bookingTypeMeta = getBookingTypeMeta(booking);
+  const isInstantBooking = bookingTypeMeta.key === "instant";
+  const slaStatus = getBookingSlaStatus(booking);
   const currentTechName = currentTechInfo?.name || "Current Technician";
   const currentTechPhone = currentTechInfo?.phone || "";
 
@@ -619,6 +693,18 @@ export default function EmergencyReassignModal({
                                 {typeof tech.distanceKm === "number" && (
                                   <Text>{tech.distanceKm.toFixed(1)} km away</Text>
                                 )}
+                                {formatRelativeIstTime(
+                                  tech.locationUpdatedAt ||
+                                    tech.diagnostic?.technician?.locationUpdatedAt
+                                ) && (
+                                  <Text>
+                                    GPS:{" "}
+                                    {formatRelativeIstTime(
+                                      tech.locationUpdatedAt ||
+                                        tech.diagnostic?.technician?.locationUpdatedAt
+                                    )}
+                                  </Text>
+                                )}
                               </HStack>
                             </Box>
                           </HStack>
@@ -650,24 +736,73 @@ export default function EmergencyReassignModal({
           )}
 
           {/* Reassignment Reason */}
-          <Box mb={2}>
-            <Text fontSize="xs" fontWeight="700" color={isDark ? "gray.300" : "gray.700"} mb={1}>
-              Reason for Emergency Reassignment (Audit Log):
-            </Text>
+          <Box mb={3}>
+            <Flex justify="space-between" align="center" mb={1.5} wrap="wrap" gap={1.5}>
+              <Text fontSize="xs" fontWeight="700" color={isDark ? "gray.300" : "gray.700"}>
+                Reason (Required):
+              </Text>
+              <HStack spacing={1} flexWrap="wrap">
+                {["No action after accept", "Service overtime", "Tech unavailable"].map((preset) => (
+                  <Button
+                    key={preset}
+                    size="2xs"
+                    variant={reason === preset ? "solid" : "outline"}
+                    colorScheme="teal"
+                    borderRadius="full"
+                    px={2}
+                    onClick={() => setReason(preset)}
+                  >
+                    {preset}
+                  </Button>
+                ))}
+              </HStack>
+            </Flex>
+            {slaStatus && (
+              <Alert status="warning" borderRadius="10px" fontSize="xs" mb={2} py={2}>
+                <AlertIcon />
+                <Text fontWeight="600">{slaStatus.detail}</Text>
+              </Alert>
+            )}
             <Textarea
-              placeholder="e.g. Original technician reported vehicle breakdown on highway..."
+              placeholder="e.g. Technician unresponsive after accepting..."
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               size="sm"
               borderRadius="8px"
-              rows={3}
+              rows={2}
               bg={isDark ? "gray.800" : "white"}
             />
           </Box>
+
+          {selectedTechId && (
+            <Alert status="info" borderRadius="10px" fontSize="xs" mb={1}>
+              <AlertIcon />
+              <Text>
+                Current technician will be unassigned cleanly.{" "}
+                <strong>
+                  {candidates.find((c) => c.technicianId === selectedTechId)?.name || "Selected technician"}
+                </strong>{" "}
+                receives the job immediately.
+              </Text>
+            </Alert>
+          )}
         </ModalBody>
 
-        <ModalFooter pt={2}>
-          <Button variant="ghost" size="sm" mr={3} onClick={onClose} isDisabled={submitting}>
+        <ModalFooter pt={2} flexWrap="wrap" gap={2}>
+          {currentTechId && (
+            <Button
+              size="sm"
+              variant="outline"
+              colorScheme="orange"
+              borderRadius="8px"
+              mr="auto"
+              onClick={handleReleaseOnly}
+              isLoading={submitting}
+            >
+              {isInstantBooking ? "Release & Re-broadcast" : "Release to Pool"}
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" onClick={onClose} isDisabled={submitting}>
             Cancel
           </Button>
           <Button
@@ -678,7 +813,7 @@ export default function EmergencyReassignModal({
             isLoading={submitting}
             isDisabled={!selectedTechId || !reason.trim() || candidates.length === 0}
           >
-            Confirm Swap
+            Confirm Reassign
           </Button>
         </ModalFooter>
       </ModalContent>

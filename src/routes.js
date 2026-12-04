@@ -22,7 +22,7 @@ import {
   FaWallet,
   FaUserShield,
 } from "react-icons/fa6";
-import { FaTools } from "react-icons/fa";
+import { FaBan } from "react-icons/fa";
 import { HiDocumentChartBar } from "react-icons/hi2";
 
 import {
@@ -43,6 +43,7 @@ const ServiceManagement = lazy(() => import("views/Dashboard/ServiceManagement.j
 const ReportsManagement = lazy(() => import("views/Dashboard/ReportsManagement.js"));
 const ComplaintManagement = lazy(() => import("views/Dashboard/ComplaintManagement.js"));
 const CommissionManagement = lazy(() => import("views/Dashboard/CommissionManagement.js"));
+const CancellationManagement = lazy(() => import("views/Dashboard/CancellationManagement.js"));
 const CityZones = lazy(() => import("views/Dashboard/CityZones.js"));
 const FinanceTracking = lazy(() => import("views/Dashboard/FinanceTracking.js"));
 const TechnicianPayouts = lazy(() => import("views/Dashboard/TechnicianPayouts.js"));
@@ -89,6 +90,8 @@ const dashRoutes = [
     element: <Dashboard />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "dashboard",
+    requiredAction: "view",
   },
   {
     path: "/product-management",
@@ -113,6 +116,8 @@ const dashRoutes = [
     element: <AdminManagement />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "technicians",
+    requiredAction: "view",
   },
   {
     path: "/user-management",
@@ -121,6 +126,8 @@ const dashRoutes = [
     element: <UserManagement />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "users",
+    requiredAction: "view",
   },
   {
     path: "/city-zones",
@@ -129,6 +136,8 @@ const dashRoutes = [
     element: <CityZones />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "city_zones",
+    requiredAction: "view",
   },
   {
     path: "/scheduling-ops",
@@ -137,6 +146,8 @@ const dashRoutes = [
     element: <SchedulingOps />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "scheduling",
+    requiredAction: "view",
   },
   {
     path: "/finance-tracking",
@@ -163,12 +174,24 @@ const dashRoutes = [
     roles: ["owner"],
   },
   {
+    path: "/cancellation-management",
+    name: "Cancellation Management",
+    icon: <FaBan color={ICON_COLOR} size={ICON_SIZE} />,
+    element: <CancellationManagement />,
+    layout: "/owner",
+    roles: ["owner", "admin"],
+    moduleKey: "scheduling",
+    requiredAction: "view",
+  },
+  {
     path: "/complaints",
     name: "Complaint Management",
     icon: <MdReportProblem color={ICON_COLOR} size={ICON_SIZE} />,
     element: <ComplaintManagement />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "complaints",
+    requiredAction: "view",
   },
   {
     path: "/admin-payments",
@@ -186,6 +209,8 @@ const dashRoutes = [
     element: <ReportsManagement />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "ratings",
+    requiredAction: "view",
   },
   {
     path: "/rewards",
@@ -202,6 +227,8 @@ const dashRoutes = [
     element: <SchedulingOps />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "scheduling",
+    requiredAction: "view",
     hideInSidebar: true,
   },
   {
@@ -215,12 +242,11 @@ const dashRoutes = [
   },
   {
     path: "/permissions",
-    name: "Permissions",
+    name: "Admin Permissions",
     icon: <FaUserShield color={ICON_COLOR} size={ICON_SIZE} />,
     element: <PermissionsManagement />,
     layout: "/owner",
-    roles: ["owner", "admin"],
-    hideInSidebar: true,
+    roles: ["owner"],
   },
   {
     path: "/profile",
@@ -237,14 +263,13 @@ const dashRoutes = [
     element: <CredentialManagement />,
     layout: "/owner",
     roles: ["owner"],
-    hideInSidebar: true,
   },
   {
     path: "/city-zones/create-district",
     name: "Create Operational District",
     element: <CreateDistrictPage />,
     layout: "/owner",
-    roles: ["owner", "admin"],
+    roles: ["owner"],
     hideInSidebar: true,
   },
   {
@@ -253,6 +278,8 @@ const dashRoutes = [
     element: <CreateDistrictPage isEditing={true} />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "city_zones",
+    requiredAction: "view",
     hideInSidebar: true,
   },
   {
@@ -261,6 +288,8 @@ const dashRoutes = [
     element: <CreateZonePage />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "city_zones",
+    requiredAction: "manage_zones",
     hideInSidebar: true,
   },
   {
@@ -269,6 +298,8 @@ const dashRoutes = [
     element: <CreateZonePage isEditing={true} />,
     layout: "/owner",
     roles: ["owner", "admin"],
+    moduleKey: "city_zones",
+    requiredAction: "manage_zones",
     hideInSidebar: true,
   },
 

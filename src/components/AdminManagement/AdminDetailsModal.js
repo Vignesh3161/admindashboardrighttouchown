@@ -50,6 +50,8 @@ export default function AdminDetailsModal({
   onOpenBankModal,
   onUpdateWorkStatus,
   isOwner = false,
+  canManageWorkStatus = false,
+  canManageTraining = false,
   loading = false,
   customColor = "#008080",
   getTechnicianName,
@@ -274,7 +276,7 @@ export default function AdminDetailsModal({
             <Text fontSize="xs" fontWeight="bold" color="teal.800" textTransform="uppercase" letterSpacing="wider">
               ⚡ Quick Actions & Gate Governance
             </Text>
-            {isOwner && onUpdateWorkStatus && (
+            {(isOwner || canManageWorkStatus) && onUpdateWorkStatus && (
               <Menu>
                 <MenuButton
                   as={Button}
@@ -345,7 +347,7 @@ export default function AdminDetailsModal({
           </Flex>
 
           <Flex gap={2} flexWrap="wrap" align="center">
-            {onToggleTraining && (
+            {onToggleTraining && (isOwner || canManageTraining) && (
               <Button
                 size="sm"
                 colorScheme={selectedTechnician.trainingCompleted ? "gray" : "teal"}

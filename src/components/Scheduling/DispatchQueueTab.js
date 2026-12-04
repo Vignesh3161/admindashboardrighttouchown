@@ -36,6 +36,11 @@ import {
   PopoverHeader,
   PopoverBody,
   PopoverArrow,
+  Menu,
+  MenuButton,
+  MenuList,
+  MenuItem,
+  MenuDivider,
 } from "@chakra-ui/react";
 import {
   FaSearch,
@@ -50,6 +55,7 @@ import {
   FaPlay,
   FaStop,
   FaInfoCircle,
+  FaSlidersH,
 } from "react-icons/fa";
 import { MdRefresh } from "react-icons/md";
 import { useAppToast, ErrorState } from "components/feedback";
@@ -57,6 +63,15 @@ import StatusBadge from "components/common/StatusBadge";
 import { TableSkeleton } from "components/common";
 import TablePagination from "components/common/TablePagination";
 import ConfirmActionModal from "components/common/ConfirmActionModal";
+import { useAppSelector } from "store/hooks";
+import { selectIsOwner, selectRole, selectUser } from "store/slices/authSlice";
+import { hasActionPermission } from "config/accessPolicy";
+import {
+  ADMIN_BOOKING_EVENT,
+  ADMIN_DISPATCH_EVENT,
+  ADMIN_SCHEDULED_POOL_EVENT,
+} from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 import {
   getDispatchPending,
   getDispatchFailed,
@@ -69,6 +84,7 @@ import {
   formatFriendlyDateTime,
   formatFriendlyRelativeTime,
   formatFriendlyDispatchError,
+  normalizeDispatchQueuePage,
 } from "./schedulingFormatters";
 
 export default function DispatchQueueTab({
@@ -80,6 +96,11 @@ export default function DispatchQueueTab({
   const toast = useAppToast();
   const { colorMode } = useColorMode();
   const isDark = colorMode === "dark";
+  const isOwner = useAppSelector(selectIsOwner);
+  const authUser = useAppSelector(selectUser);
+  const userRole = useAppSelector(selectRole);
+  const canAssignDispatch =
+    isOwner || hasActionPermission(authUser || { role: userRole }, "scheduling", "assign_dispatch");
 
   const [queueTab, setQueueTab] = useState(0); // 0: Pending, 1: Failed
   const [rows, setRows] = useState([]);
@@ -131,19 +152,9 @@ export default function DispatchQueueTab({
         return;
       }
 
-      const res = data?.result ?? data?.data ?? data ?? {};
-      const items = Array.isArray(res)
-        ? res
-        : res?.items ?? res?.jobs ?? res?.rows ?? [];
-      setRows(items);
-      setPagination(
-        res?.pagination ?? {
-          total: items.length,
-          page,
-          limit,
-          totalPages: Math.max(1, Math.ceil(items.length / limit)),
-        }
-      );
+      const normalized = normalizeDispatchQueuePage(data, limit);
+      setRows(normalized.items);
+      setPagination(normalized.pagination);
     } catch (err) {
       console.error("loadQueue error:", err);
       setLoadError(err);
@@ -160,6 +171,14 @@ export default function DispatchQueueTab({
   useEffect(() => {
     loadQueue();
   }, [loadQueue]);
+
+  useAdminLiveSync(
+    [ADMIN_DISPATCH_EVENT, ADMIN_BOOKING_EVENT, ADMIN_SCHEDULED_POOL_EVENT],
+    () => {
+      loadQueue();
+    },
+    { debounceMs: 450 }
+  );
 
   // Actions
   const handleRetryOne = async (row) => {
@@ -185,8 +204,8 @@ export default function DispatchQueueTab({
     }
 
     toast({
-      title: "Dispatch Requeued",
-      description: `Job #${String(id).slice(-8)} re-added to active execution pipeline.`,
+      title: "Alert Requeued",
+      description: `Booking alert #${String(id).slice(-8)} will be sent to technicians again.`,
       status: "success",
       duration: 2500,
       isClosable: true,
@@ -205,8 +224,8 @@ export default function DispatchQueueTab({
       const { error } = await retryFailedDispatches();
       if (error) throw new Error(error);
       toast({
-        title: "All failed jobs requeued",
-        description: "Every failed outbox row is back in the dispatch queue.",
+        title: "All failed alerts requeued",
+        description: "Every undelivered job alert is being sent to technicians again.",
         status: "success",
         duration: 3000,
         isClosable: true,
@@ -224,10 +243,10 @@ export default function DispatchQueueTab({
     if (error) throw new Error(error);
 
     toast({
-      title: isStop ? "Dispatch worker stopped" : "Dispatch worker restarted",
+      title: isStop ? "Auto-dispatch stopped" : "Auto-dispatch restarted",
       description: isStop
-        ? "New scheduled jobs will stay queued until the worker is restarted."
-        : "Technician matching has resumed.",
+        ? "New bookings will not reach technicians until you restart."
+        : "Automatic technician matching has resumed.",
       status: "success",
       duration: 3000,
       isClosable: true,
@@ -238,27 +257,30 @@ export default function DispatchQueueTab({
   const confirmContent =
     confirmAction === "retry-all"
       ? {
-          title: "Retry every failed dispatch?",
+          title: "Retry every undelivered alert?",
           description:
-            "All failed jobs will be requeued and offered to eligible technicians again.",
-          confirmText: "Retry all failed",
+            "All undelivered job alerts will be sent to eligible technicians again.",
+          confirmText: "Retry all",
+          cancelText: "Go back",
           confirmColorScheme: "red",
           icon: FaRedoAlt,
         }
       : confirmAction === "stop"
       ? {
-          title: "Stop the dispatch worker?",
+          title: "Stop auto-dispatch?",
           description:
-            "Scheduled jobs will stay in the queue and no new technicians will be matched until the worker is restarted.",
-          confirmText: "Stop worker",
+            "New bookings will not reach technicians until you restart. Customers will wait.",
+          confirmText: "Stop auto-dispatch",
+          cancelText: "Keep running",
           confirmColorScheme: "red",
           icon: FaStop,
         }
       : {
-          title: "Restart the dispatch worker?",
+          title: "Restart auto-dispatch?",
           description:
-            "The worker will restart and resume matching. Live dispatch processing may pause for a few seconds.",
-          confirmText: "Restart worker",
+            "Automatic technician matching will restart and resume sending new bookings.",
+          confirmText: "Restart auto-dispatch",
+          cancelText: "Go back",
           confirmColorScheme: "orange",
           icon: FaPlay,
         };
@@ -321,12 +343,12 @@ export default function DispatchQueueTab({
               if (onRefreshStats) onRefreshStats();
             }}
           >
-            Refresh Queue
+            Refresh
           </Button>
         </HStack>
 
         <HStack spacing={2} flexWrap="wrap">
-          {queueTab === 1 && (
+          {queueTab === 1 && canAssignDispatch && (
             <Button
               size="sm"
               colorScheme="red"
@@ -334,28 +356,43 @@ export default function DispatchQueueTab({
               leftIcon={<FaRedoAlt size={11} />}
               onClick={() => openConfirm("retry-all")}
             >
-              Retry All Failed
+              Retry all undelivered
             </Button>
           )}
 
-          <Button
-            size="sm"
-            variant="outline"
-            leftIcon={<FaPlay size={10} />}
-            onClick={() => openConfirm("restart")}
-          >
-            Restart Worker
-          </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
-            colorScheme="red"
-            leftIcon={<FaStop size={10} />}
-            onClick={() => openConfirm("stop")}
-          >
-            Stop Worker
-          </Button>
+          {isOwner && (
+            <Menu placement="bottom-end" isLazy>
+              <MenuButton
+                as={Button}
+                size="sm"
+                variant="outline"
+                leftIcon={<FaSlidersH size={11} />}
+              >
+                Advanced
+              </MenuButton>
+              <MenuList fontSize="xs" shadow="lg" zIndex={20}>
+                <Box px={3} py={1.5}>
+                  <Text fontSize="2xs" fontWeight="700" color="orange.600">
+                    Caution: affects live job matching
+                  </Text>
+                </Box>
+                <MenuDivider />
+                <MenuItem
+                  icon={<FaPlay size={10} />}
+                  onClick={() => openConfirm("restart")}
+                >
+                  Restart auto-dispatch
+                </MenuItem>
+                <MenuItem
+                  icon={<FaStop size={10} />}
+                  color="red.500"
+                  onClick={() => openConfirm("stop")}
+                >
+                  Stop auto-dispatch
+                </MenuItem>
+              </MenuList>
+            </Menu>
+          )}
         </HStack>
       </Flex>
 
@@ -375,7 +412,7 @@ export default function DispatchQueueTab({
           <Tab>
             <HStack spacing={1.5}>
               <Icon as={FaClock} />
-              <Text>Pending &amp; In-Flight</Text>
+              <Text>Sending now</Text>
               <Badge colorScheme="teal" borderRadius="full" px={2} fontSize="3xs">
                 {stats?.pending ?? (queueTab === 0 ? rows.length : "—")}
               </Badge>
@@ -384,7 +421,7 @@ export default function DispatchQueueTab({
           <Tab>
             <HStack spacing={1.5}>
               <Icon as={FaExclamationTriangle} />
-              <Text>Failed Dispatch Rows</Text>
+              <Text>Not delivered</Text>
               <Badge colorScheme="red" borderRadius="full" px={2} fontSize="3xs">
                 {stats?.failed ?? (queueTab === 1 ? rows.length : "—")}
               </Badge>
@@ -403,9 +440,9 @@ export default function DispatchQueueTab({
                 <Box py={8}>
                   <ErrorState
                     error={loadError}
-                    title="Failed to load dispatch queue"
+                    title="Could not load delivery alerts"
                     onRetry={loadQueue}
-                    retryLabel="Reload Queue"
+                    retryLabel="Reload Alerts"
                   />
                 </Box>
               ) : filteredRows.length === 0 ? (
@@ -415,12 +452,12 @@ export default function DispatchQueueTab({
                       <Icon as={FaCheckCircle} boxSize={8} />
                     </Box>
                     <Text fontWeight="700" color="gray.600">
-                      {tabIdx === 0 ? "Zero Pending Dispatch Jobs" : "Zero Failed Dispatch Rows"}
+                      {tabIdx === 0 ? "Nothing stuck" : "No undelivered alerts"}
                     </Text>
                     <Text fontSize="xs" color="gray.500" maxW="360px" textAlign="center">
                       {tabIdx === 0
-                        ? "All scheduled customer bookings have been dispatched and matched to technicians."
-                        : "No failed jobs currently logged. All dispatch operations succeeded without exceptions."}
+                        ? "Nothing stuck. Every job has been sent to technicians."
+                        : "Every booking alert was delivered to technicians without errors."}
                     </Text>
                   </VStack>
                 </Center>
@@ -434,13 +471,20 @@ export default function DispatchQueueTab({
                   <Table variant="simple" size="sm">
                     <Thead bg={isDark ? "gray.800" : "gray.50"}>
                       <Tr>
-                        <Th py={3.5}>DISPATCH JOB ID</Th>
-                        <Th py={3.5}>LINKED BOOKING</Th>
-                        <Th py={3.5}>QUEUE STATE</Th>
+                        <Th py={3.5}>ALERT ID</Th>
+                        <Th py={3.5}>BOOKING</Th>
+                        <Th py={3.5}>DELIVERY STATUS</Th>
                         <Th py={3.5}>ATTEMPTS</Th>
-                        {tabIdx === 1 && <Th py={3.5}>FAILURE REASON (PLAIN ENGLISH)</Th>}
-                        <Th py={3.5}>SCHEDULED / RECORDED TIME</Th>
-                        <Th py={3.5} textAlign="center">
+                        {tabIdx === 1 && <Th py={3.5}>WHY IT FAILED</Th>}
+                        <Th py={3.5}>TIME (IST)</Th>
+                        <Th
+                          py={3.5}
+                          textAlign="right"
+                          position="sticky"
+                          right={0}
+                          bg={isDark ? "gray.800" : "gray.50"}
+                          boxShadow="-4px 0 8px -4px rgba(0,0,0,0.08)"
+                        >
                           ACTIONS
                         </Th>
                       </Tr>
@@ -524,10 +568,10 @@ export default function DispatchQueueTab({
                                 }
                                 label={
                                   status === "failed"
-                                    ? "Failed"
+                                    ? "Not delivered"
                                     : status === "inflight"
-                                    ? "Dispatching"
-                                    : "Ready in Queue"
+                                    ? "Sending"
+                                    : "Queued"
                                 }
                                 variant={status === "failed" ? "solid" : "subtle"}
                                 showDot
@@ -590,18 +634,27 @@ export default function DispatchQueueTab({
                             </Td>
 
                             {/* Actions */}
-                            <Td py={3} textAlign="center">
-                              <HStack spacing={1.5} justify="center">
-                                <Button
-                                  size="xs"
-                                  colorScheme="teal"
-                                  variant="solid"
-                                  leftIcon={<FaRedoAlt size={10} />}
-                                  isLoading={actionLoadingId === rowId}
-                                  onClick={() => handleRetryOne(r)}
-                                >
-                                  Retry Now
-                                </Button>
+                            <Td
+                              py={3}
+                              textAlign="right"
+                              position="sticky"
+                              right={0}
+                              bg={isDark ? "gray.800" : "white"}
+                              boxShadow="-4px 0 8px -4px rgba(0,0,0,0.08)"
+                            >
+                              <HStack spacing={1.5} justify="flex-end">
+                                {canAssignDispatch && (
+                                  <Button
+                                    size="xs"
+                                    colorScheme="teal"
+                                    variant="solid"
+                                    leftIcon={<FaRedoAlt size={10} />}
+                                    isLoading={actionLoadingId === rowId}
+                                    onClick={() => handleRetryOne(r)}
+                                  >
+                                    Retry
+                                  </Button>
+                                )}
 
                                 {bId && onInspectBooking && (
                                   <Button
@@ -610,7 +663,7 @@ export default function DispatchQueueTab({
                                     leftIcon={<FaEye size={10} />}
                                     onClick={() => onInspectBooking(bId)}
                                   >
-                                    Inspect
+                                    Details
                                   </Button>
                                 )}
                               </HStack>
@@ -641,7 +694,7 @@ export default function DispatchQueueTab({
                       setLimit(value);
                       setPage(1);
                     }}
-                    label="dispatch jobs"
+                    label="alerts"
                   />
                 </Box>
               )}
@@ -657,13 +710,14 @@ export default function DispatchQueueTab({
         title={confirmContent.title}
         description={confirmContent.description}
         confirmText={confirmContent.confirmText}
+        cancelText={confirmContent.cancelText}
         confirmColorScheme={confirmContent.confirmColorScheme}
         icon={confirmContent.icon}
         details={
           confirmAction === "retry-all"
             ? [
-                `All failed dispatch rows will be replayed automatically.`,
-                `Jobs that are already active in the queue will not be duplicated.`,
+                "All undelivered job alerts will be re-sent automatically.",
+                "Jobs already being sent will not be duplicated.",
               ]
             : undefined
         }

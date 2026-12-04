@@ -1,7 +1,6 @@
 // src/components/Scheduling/ScheduledJobPoolTab.js
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
-  Avatar,
   Box,
   Flex,
   HStack,
@@ -15,7 +14,6 @@ import {
   InputGroup,
   InputRightElement,
   Select,
-  SimpleGrid,
   Table,
   Thead,
   Tbody,
@@ -31,38 +29,51 @@ import {
   MenuList,
   MenuItem,
   MenuDivider,
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+  PopoverBody,
   useColorMode,
 } from "@chakra-ui/react";
 import {
   FaBullhorn,
   FaCalendarAlt,
+  FaChartBar,
+  FaCheckCircle,
   FaClock,
-  FaCopy,
   FaEllipsisV,
-  FaExclamationTriangle,
   FaEye,
-  FaMapMarkerAlt,
   FaSearch,
+  FaTimes,
   FaTools,
-  FaUserCheck,
-  FaUserClock,
   FaUserTimes,
   FaCog,
+  FaArchive,
+  FaBan,
 } from "react-icons/fa";
 import Card from "components/Card/Card.js";
 import { useAppToast, ErrorState } from "components/feedback";
-import { KpiCard, SegmentedTabs, StatusBadge } from "components/common";
+import { SegmentedTabs, StatusBadge } from "components/common";
 import TablePagination from "components/common/TablePagination";
 import RefreshButton from "components/common/RefreshButton";
 import {
   getScheduledPoolBookings,
+  getScheduledPoolMetrics,
+  notifyScheduledPool,
   reopenScheduledPoolJob,
+  releaseBookingTechnician,
+  forceCompleteBooking,
 } from "api/scheduling";
 import { ADMIN_SCHEDULED_POOL_EVENT } from "hooks/useAdminSocket";
+import { useAppSelector } from "store/hooks";
+import { selectIsOwner, selectRole, selectUser } from "store/slices/authSlice";
+import { hasActionPermission } from "config/accessPolicy";
 import {
   formatFriendlyDateTime,
   formatFriendlyCurrency,
-  formatFriendlyAddress,
+  formatMissedTimeLabel,
+  getBookingPlainStatus,
+  getBookingSlaStatus,
   getBookingCustomerName,
   getBookingCustomerPhone,
   getBookingTechnicianInfo,
@@ -77,28 +88,11 @@ import EligibleTechniciansDiscoveryModal from "./EligibleTechniciansDiscoveryMod
 import EmergencyReassignModal from "./EmergencyReassignModal";
 import PoolReviewNotesModal from "./PoolReviewNotesModal";
 import PoolConfigModal from "./PoolConfigModal";
-
-const formatBookingLifecycleStatus = (rawStatus) => {
-  const s = String(rawStatus || "").trim().toLowerCase();
-  if (!s) return { label: "Pending", colorScheme: "gray" };
-  if (["completed"].includes(s)) return { label: "Completed", colorScheme: "teal" };
-  if (["in_progress", "started", "work_started"].includes(s))
-    return { label: "In Progress", colorScheme: "blue" };
-  if (["on_the_way", "reached", "arrived"].includes(s))
-    return { label: "On the Way", colorScheme: "cyan" };
-  if (["accepted", "confirmed", "assigned"].includes(s))
-    return { label: "Confirmed", colorScheme: "green" };
-  if (["searching", "pending", "open"].includes(s))
-    return { label: "Searching Tech", colorScheme: "orange" };
-  if (["cancelled", "canceled"].includes(s))
-    return { label: "Cancelled", colorScheme: "red" };
-  if (["expired"].includes(s))
-    return { label: "Expired", colorScheme: "orange" };
-  return {
-    label: s.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-    colorScheme: "gray",
-  };
-};
+import {
+  AdminCancelBookingModal,
+  AdminRescheduleBookingModal,
+  AdminArchiveBookingModal,
+} from "./AdminBookingActionsModals";
 
 export default function ScheduledJobPoolTab({
   onOpenDrawer,
@@ -107,6 +101,14 @@ export default function ScheduledJobPoolTab({
   liveBookings = [],
 }) {
   const toast = useAppToast();
+  const isOwner = useAppSelector(selectIsOwner);
+  const authUser = useAppSelector(selectUser);
+  const userRole = useAppSelector(selectRole);
+  const accessSubject = authUser || { role: userRole };
+  const canAssignDispatch =
+    isOwner || hasActionPermission(accessSubject, "scheduling", "assign_dispatch");
+  const canModifyBookings =
+    isOwner || hasActionPermission(accessSubject, "scheduling", "modify_bookings");
   const { colorMode } = useColorMode();
   const isDark = colorMode === "dark";
 
@@ -153,6 +155,13 @@ export default function ScheduledJobPoolTab({
   const [isReviewOpen, setIsReviewOpen] = useState(false);
 
   const [isConfigOpen, setIsConfigOpen] = useState(false);
+  const [poolMetrics, setPoolMetrics] = useState(null);
+  const [notifyingId, setNotifyingId] = useState(null);
+  const [releasingId, setReleasingId] = useState(null);
+  const [completingId, setCompletingId] = useState(null);
+  const [cancelBooking, setCancelBooking] = useState(null);
+  const [rescheduleBooking, setRescheduleBooking] = useState(null);
+  const [archiveBooking, setArchiveBooking] = useState(null);
 
   // Fetch pool bookings
   const fetchPoolData = useCallback(
@@ -170,9 +179,16 @@ export default function ScheduledJobPoolTab({
         if (search.trim()) params.search = search.trim();
         if (districtFilter !== "ALL") params.districtId = districtFilter;
 
-        const { data: responseBody, error: requestError } =
-          await getScheduledPoolBookings(params);
+        const [{ data: responseBody, error: requestError }, metricsRes] =
+          await Promise.all([
+            getScheduledPoolBookings(params),
+            getScheduledPoolMetrics().catch(() => ({ data: null })),
+          ]);
         if (requestError) throw new Error(requestError);
+
+        if (metricsRes?.data) {
+          setPoolMetrics(unwrapSchedulingPayload(metricsRes.data));
+        }
 
         const data = unwrapSchedulingPayload(responseBody);
         const docs = Array.isArray(data.docs)
@@ -194,11 +210,18 @@ export default function ScheduledJobPoolTab({
           }
         } else if (scheduledLiveBookings.length > 0) {
           const now = Date.now();
+          const activeStatuses = ["pending", "broadcasted", "open", "accepted", "on_the_way", "reached", "in_progress", "started"];
+          const preStartStatuses = ["pending", "broadcasted", "open", "accepted"];
           const inReview = scheduledLiveBookings.filter(
-            (b) => b?.scheduledPool?.adminReviewStatus === "open"
+            (b) =>
+              activeStatuses.includes(String(b.status).toLowerCase()) &&
+              b?.scheduledPool?.adminReviewStatus === "open"
           ).length;
-          const assigned = scheduledLiveBookings.filter((b) =>
-            Boolean(getBookingTechnicianInfo(b)?.isCurrent || b.technicianId)
+          const assigned = scheduledLiveBookings.filter(
+            (b) =>
+              ["accepted", "on_the_way", "reached", "in_progress", "started"].includes(
+                String(b.status).toLowerCase()
+              ) && Boolean(getBookingTechnicianInfo(b)?.isCurrent || b.technicianId)
           ).length;
           const unassigned = scheduledLiveBookings.filter(
             (b) =>
@@ -214,9 +237,7 @@ export default function ScheduledJobPoolTab({
             return (
               time > 0 &&
               time < now &&
-              !["completed", "cancelled"].includes(
-                String(b.status).toLowerCase()
-              )
+              preStartStatuses.includes(String(b.status).toLowerCase())
             );
           }).length;
           const fallbackCounts = {
@@ -230,7 +251,10 @@ export default function ScheduledJobPoolTab({
           if (onUrgentCountChange) onUrgentCountChange(inReview);
         } else {
           const urgent = docs.filter(
-            (b) => b?.scheduledPool?.adminReviewStatus === "open"
+            (b) =>
+              !["completed", "cancelled", "canceled", "expired"].includes(
+                String(b.status || "").toLowerCase()
+              ) && b?.scheduledPool?.adminReviewStatus === "open"
           ).length;
           if (onUrgentCountChange) {
             onUrgentCountChange(urgent);
@@ -335,41 +359,100 @@ export default function ScheduledJobPoolTab({
     }
   };
 
-  const copyToClipboard = (text, label) => {
-    if (!text) return;
-    navigator.clipboard?.writeText(String(text).trim());
-    toast({
-      title: "Copied to clipboard",
-      description: `${label}: ${text}`,
-      status: "info",
-      duration: 1500,
-    });
+  const handleNotifyPoolTechs = async (booking) => {
+    const bookingId = booking?._id || booking?.id;
+    if (!bookingId) return;
+    try {
+      setNotifyingId(bookingId);
+      const { data, error } = await notifyScheduledPool(bookingId);
+      if (error) throw new Error(error);
+      const res = unwrapSchedulingPayload(data);
+      const count = res?.notifiedCount ?? 0;
+      toast({
+        title: count > 0 ? `Notified ${count} Technician${count === 1 ? "" : "s"}` : "No Eligible Techs Found",
+        description:
+          count > 0
+            ? "Sent a job reminder ping to eligible technicians in this district."
+            : "Try Discover Candidate Technicians to inspect disqualification reasons.",
+        status: count > 0 ? "success" : "info",
+        duration: 3500,
+        isClosable: true,
+      });
+    } catch (err) {
+      toast.error(err, { title: "Notify Failed" });
+    } finally {
+      setNotifyingId(null);
+    }
   };
 
-  const getAppointmentCountdown = (scheduledAt) => {
-    if (!scheduledAt) return null;
-    const now = Date.now();
-    const apptTime = new Date(scheduledAt).getTime();
-    if (isNaN(apptTime)) return null;
-    const diffMs = apptTime - now;
-
-    if (diffMs < 0) {
-      const overdueMins = Math.floor(Math.abs(diffMs) / 60000);
-      return {
-        label: `Overdue by ${
-          overdueMins >= 60 ? `${Math.floor(overdueMins / 60)}h ${overdueMins % 60}m` : `${overdueMins}m`
-        }`,
-        isOverdue: true,
-      };
+  const handleReleaseTechnician = async (booking) => {
+    const bookingId = booking?._id || booking?.id;
+    if (!bookingId) return;
+    try {
+      setReleasingId(bookingId);
+      const { error } = await releaseBookingTechnician(bookingId, {
+        reason: "Admin released stuck technician to pool",
+      });
+      if (error) throw new Error(error);
+      toast({
+        title: "Technician released & reopened",
+        description: "The previous technician was removed without penalty and the slot is open.",
+        status: "success",
+        duration: 3000,
+        isClosable: true,
+      });
+      fetchPoolData(true);
+    } catch (err) {
+      toast.error(err, { title: "Release failed" });
+    } finally {
+      setReleasingId(null);
     }
-    const mins = Math.floor(diffMs / 60000);
-    const hrs = Math.floor(mins / 60);
-    const remainingMins = mins % 60;
-    return {
-      label: `Starts in ${hrs ? `${hrs}h ` : ""}${remainingMins}m`,
-      isOverdue: false,
-      isUrgent: mins <= 120,
-    };
+  };
+
+  const handleForceComplete = async (booking) => {
+    const bookingId = booking?._id || booking?.id;
+    if (!bookingId) return;
+    try {
+      setCompletingId(bookingId);
+      const { error } = await forceCompleteBooking(bookingId, {
+        reason: "Completed by admin from scheduling pool",
+      });
+      if (error) throw new Error(error);
+      toast({
+        title: "Booking marked completed",
+        description: "Status updated to completed and technician slot released.",
+        status: "success",
+        duration: 3000,
+        isClosable: true,
+      });
+      fetchPoolData(true);
+    } catch (err) {
+      toast.error(err, { title: "Completion failed" });
+    } finally {
+      setCompletingId(null);
+    }
+  };
+
+  const getAppointmentCountdown = (scheduledAt, rawStatus) => {
+    const s = String(rawStatus || "").toLowerCase();
+    // Overdue / countdown only applies before the technician starts and while booking is active
+    if (
+      [
+        "on_the_way",
+        "reached",
+        "arrived",
+        "in_progress",
+        "started",
+        "work_started",
+        "completed",
+        "cancelled",
+        "canceled",
+        "expired",
+      ].includes(s)
+    ) {
+      return null;
+    }
+    return formatMissedTimeLabel(scheduledAt);
   };
 
   // Fallback filtering if backend returns empty or during initial load
@@ -381,21 +464,22 @@ export default function ScheduledJobPoolTab({
       const status = String(b.status || "").toLowerCase();
       const tech = getBookingTechnicianInfo(b);
       const isAssigned = Boolean(tech?.isCurrent || b.technicianId);
-      const isEscalated = b?.scheduledPool?.adminReviewStatus === "open";
+      const isClosed = ["completed", "cancelled", "canceled", "expired"].includes(status);
+      const isEscalated = !isClosed && b?.scheduledPool?.adminReviewStatus === "open";
       const now = Date.now();
       const apptTime = new Date(b.scheduledAt || b.bookingDate || 0).getTime();
       const isOverdue =
         apptTime > 0 &&
         apptTime < now &&
-        !["completed", "cancelled"].includes(status);
+        ["pending", "broadcasted", "open", "accepted"].includes(status);
 
       if (statusFilter === "in_review" && !isEscalated) return false;
       if (
         statusFilter === "unassigned" &&
-        (isAssigned || ["completed", "cancelled"].includes(status))
+        (isAssigned || !["pending", "broadcasted", "open"].includes(status))
       )
         return false;
-      if (statusFilter === "assigned" && !isAssigned) return false;
+      if (statusFilter === "assigned" && (!isAssigned || isClosed)) return false;
       if (statusFilter === "overdue" && !isOverdue) return false;
 
       if (districtFilter !== "ALL") {
@@ -420,100 +504,32 @@ export default function ScheduledJobPoolTab({
     });
   }, [bookings, scheduledLiveBookings, statusFilter, districtFilter, search]);
 
+    const hasPoolFilters =
+    statusFilter !== "all" || districtFilter !== "ALL" || Boolean(search.trim());
+  const resetPoolFilters = () => {
+    setStatusFilter("all");
+    setDistrictFilter("ALL");
+    setSearch("");
+    setPage(1);
+  };
+
   return (
     <Box>
-      {/* 1. 4 PURE DISPLAY KPI SUMMARY CARDS */}
-      <SimpleGrid columns={{ base: 1, sm: 2, lg: 4 }} spacing={3.5} mb={5}>
-        <KpiCard
-          title="Urgent In-Review"
-          value={counts.in_review}
-          footnote={
-            counts.in_review > 0
-              ? "Action required: escalated jobs"
-              : "No urgent escalations"
-          }
-          icon={FaExclamationTriangle}
-          iconBg={counts.in_review > 0 ? "red.50" : "gray.50"}
-          iconColor={counts.in_review > 0 ? "red.600" : "gray.500"}
-          borderColor={counts.in_review > 0 ? "red.200" : undefined}
-          cursor="pointer"
-          _hover={{ transform: "translateY(-1px)", shadow: "sm" }}
-          transition="all 0.15s ease"
-          onClick={() => {
-            setStatusFilter("in_review");
-            setPage(1);
-          }}
-        />
-        <KpiCard
-          title="Open in Pool"
-          value={counts.unassigned}
-          footnote="Unclaimed bookings visible to techs"
-          icon={FaBullhorn}
-          iconBg="teal.50"
-          iconColor="teal.600"
-          cursor="pointer"
-          _hover={{ transform: "translateY(-1px)", shadow: "sm" }}
-          transition="all 0.15s ease"
-          onClick={() => {
-            setStatusFilter("unassigned");
-            setPage(1);
-          }}
-        />
-        <KpiCard
-          title="Assigned & Confirmed"
-          value={counts.assigned}
-          footnote="Technician scheduled & confirmed"
-          icon={FaUserCheck}
-          iconBg="green.50"
-          iconColor="green.600"
-          cursor="pointer"
-          _hover={{ transform: "translateY(-1px)", shadow: "sm" }}
-          transition="all 0.15s ease"
-          onClick={() => {
-            setStatusFilter("assigned");
-            setPage(1);
-          }}
-        />
-        <KpiCard
-          title="Overdue Appointments"
-          value={counts.overdue}
-          footnote={
-            counts.overdue > 0
-              ? "Passed appointment start window"
-              : "All slots on schedule"
-          }
-          icon={FaClock}
-          iconBg={counts.overdue > 0 ? "orange.50" : "gray.50"}
-          iconColor={counts.overdue > 0 ? "orange.600" : "gray.500"}
-          cursor="pointer"
-          _hover={{ transform: "translateY(-1px)", shadow: "sm" }}
-          transition="all 0.15s ease"
-          onClick={() => {
-            setStatusFilter("overdue");
-            setPage(1);
-          }}
-        />
-      </SimpleGrid>
-
-      {/* 2. URGENT ESCALATION ALERT BANNER */}
+      {/* Compact escalation strip (shown only when urgent bookings need attention) */}
       {counts.in_review > 0 && statusFilter !== "in_review" && (
         <Alert
           status="error"
-          borderRadius="12px"
-          mb={4}
-          p={3}
+          borderRadius="10px"
+          mb={3}
+          py={2}
+          px={3}
           border="1px solid"
-          borderColor="red.300"
+          borderColor="red.200"
         >
-          <AlertIcon />
-          <Box flex="1">
-            <Text fontSize="xs" fontWeight="700">
-              {counts.in_review} Scheduled Booking{counts.in_review > 1 ? "s" : ""} in Urgent Admin Review!
-            </Text>
-            <Text fontSize="2xs" color="gray.600">
-              Unclaimed bookings reached the 2-hour window or a technician cancelled close to the appointment.
-            </Text>
-          </Box>
+          <AlertIcon boxSize={4} />
+          <Text flex="1" fontSize="xs" fontWeight="700">
+            {counts.in_review} scheduled {counts.in_review === 1 ? "booking needs" : "bookings need"} urgent attention
+          </Text>
           <Button
             size="xs"
             colorScheme="red"
@@ -523,17 +539,18 @@ export default function ScheduledJobPoolTab({
               setPage(1);
             }}
           >
-            Review Escalations
+            Review
           </Button>
         </Alert>
       )}
 
-      {/* 3. SEGMENTED STATUS TABS & FILTER TOOLBAR */}
+      {/* Segmented Status Tabs & Compact Toolbar */}
       <Flex
         direction={{ base: "column", xl: "row" }}
         justify="space-between"
         align={{ base: "stretch", xl: "center" }}
-        gap={3}
+        flexWrap={{ base: "wrap", xl: "nowrap" }}
+        gap={2.5}
         mb={4}
       >
         <SegmentedTabs
@@ -545,16 +562,17 @@ export default function ScheduledJobPoolTab({
           }}
           storageKey="admin_scheduled_pool_status"
           tabs={[
-            { id: "all", label: "All Bookings", count: counts.all || totalDocs || displayedBookings.length },
-            { id: "assigned", label: "Assigned", count: counts.assigned },
-            { id: "unassigned", label: "Open in Pool", count: counts.unassigned },
-            { id: "overdue", label: "Overdue", count: counts.overdue },
-            { id: "in_review", label: "In Review", count: counts.in_review },
+            { id: "all", label: "All", count: counts.all || totalDocs || displayedBookings.length },
+            { id: "unassigned", label: "Waiting for tech", count: counts.unassigned },
+            { id: "assigned", label: "Confirmed", count: counts.assigned },
+            { id: "overdue", label: "Missed start", count: counts.overdue },
+            { id: "in_review", label: "Needs attention", count: counts.in_review },
+            { id: "history", label: "History" },
           ]}
         />
 
-        <HStack spacing={2} flexWrap="wrap" justify={{ base: "flex-start", xl: "flex-end" }}>
-          <InputGroup size="sm" maxW={{ base: "100%", sm: "230px" }}>
+        <HStack spacing={2} flexWrap={{ base: "wrap", xl: "nowrap" }} justify={{ base: "flex-start", xl: "flex-end" }}>
+          <InputGroup size="sm" maxW={{ base: "100%", sm: "185px" }}>
             <Input
               placeholder="Search ID, customer, phone..."
               value={search}
@@ -567,13 +585,26 @@ export default function ScheduledJobPoolTab({
               fontSize="xs"
             />
             <InputRightElement>
-              <Icon as={FaSearch} color="gray.400" boxSize={3} />
+              {search ? (
+                <IconButton
+                  size="xs"
+                  variant="ghost"
+                  icon={<FaTimes size={10} />}
+                  onClick={() => {
+                    setSearch("");
+                    setPage(1);
+                  }}
+                  aria-label="Clear search"
+                />
+              ) : (
+                <Icon as={FaSearch} color="gray.400" boxSize={3} />
+              )}
             </InputRightElement>
           </InputGroup>
 
           <Select
             size="sm"
-            maxW="180px"
+            maxW="150px"
             borderRadius="8px"
             value={districtFilter}
             onChange={(e) => {
@@ -582,6 +613,7 @@ export default function ScheduledJobPoolTab({
             }}
             bg={isDark ? "gray.800" : "white"}
             fontSize="xs"
+            aria-label="Filter scheduled pool by district"
           >
             <option value="ALL">All Districts ({districts.length})</option>
             {districts.map((d) => (
@@ -591,22 +623,82 @@ export default function ScheduledJobPoolTab({
             ))}
           </Select>
 
+          {hasPoolFilters && (
+            <Button
+              size="sm"
+              variant="ghost"
+              colorScheme="red"
+              fontSize="xs"
+              leftIcon={<FaTimes size={10} />}
+              onClick={resetPoolFilters}
+            >
+              Clear
+            </Button>
+          )}
+
           <RefreshButton
             onClick={() => fetchPoolData()}
             isLoading={loading || refreshing}
             size="sm"
             iconOnly
-            aria-label="Refresh scheduled job pool"
+            aria-label="Refresh scheduled bookings"
           />
 
-          <Tooltip label="Runtime Pool Settings (Master switch & lead time)" hasArrow>
+          {poolMetrics && (
+            <Popover placement="bottom-end" isLazy>
+              <PopoverTrigger>
+                <IconButton
+                  size="sm"
+                  variant="outline"
+                  borderRadius="8px"
+                  icon={<FaChartBar />}
+                  aria-label="View pool metrics"
+                />
+              </PopoverTrigger>
+              <PopoverContent w="260px" borderRadius="12px" shadow="lg">
+                <PopoverBody fontSize="xs" p={3}>
+                  <VStack align="stretch" spacing={2}>
+                    <Flex justify="space-between">
+                      <Text color="gray.500" fontWeight="600">Avg Wait</Text>
+                      <Badge colorScheme={(poolMetrics.unclaimedPoolAge?.maxMinutes || 0) > 60 ? "orange" : "teal"}>
+                        {poolMetrics.unclaimedPoolAge?.avgMinutes ?? 0}m avg · {poolMetrics.unclaimedPoolAge?.maxMinutes ?? 0}m max
+                      </Badge>
+                    </Flex>
+                    <Flex justify="space-between">
+                      <Text color="gray.500" fontWeight="600">Assign Speed (30d)</Text>
+                      <Badge colorScheme="purple">
+                        {poolMetrics.timeToAssign?.avgMinutes ?? 0}m ({poolMetrics.timeToAssign?.sampleSize ?? 0})
+                      </Badge>
+                    </Flex>
+                    {Array.isArray(poolMetrics.topReleaseTechnicians) && poolMetrics.topReleaseTechnicians.length > 0 && (
+                      <Flex justify="space-between">
+                        <Text color="gray.500" fontWeight="600">Most Dropped</Text>
+                        <Badge colorScheme="red" variant="subtle">
+                          {poolMetrics.topReleaseTechnicians[0].name} ({poolMetrics.topReleaseTechnicians[0].releaseCount}x)
+                        </Badge>
+                      </Flex>
+                    )}
+                  </VStack>
+                </PopoverBody>
+              </PopoverContent>
+            </Popover>
+          )}
+
+          <Tooltip
+            label={
+              isOwner
+                ? "Scheduled pool timing & auto-escalation rules"
+                : "View scheduled pool timing rules (Owner edits)"
+            }
+            hasArrow
+          >
             <IconButton
               size="sm"
               variant="outline"
               borderRadius="8px"
               icon={<FaCog />}
               onClick={() => setIsConfigOpen(true)}
-              aria-label="Pool Settings"
+              aria-label="Pool Rules"
             />
           </Tooltip>
         </HStack>
@@ -625,12 +717,24 @@ export default function ScheduledJobPoolTab({
           <Table size="sm" variant="simple">
             <Thead bg={isDark ? "gray.800" : "gray.50"}>
               <Tr>
-                <Th fontSize="2xs" py={3.5} color="gray.500">Booking &amp; Customer</Th>
-                <Th fontSize="2xs" py={3.5} color="gray.500">Service &amp; Amount</Th>
-                <Th fontSize="2xs" py={3.5} color="gray.500">Scheduled Slot</Th>
-                <Th fontSize="2xs" py={3.5} color="gray.500">Booking &amp; Pool Status</Th>
-                <Th fontSize="2xs" py={3.5} color="gray.500">Technician Assignment</Th>
-                <Th fontSize="2xs" py={3.5} color="gray.500" textAlign="right">Actions</Th>
+                <Th fontSize="2xs" py={3.5} color="gray.500" minW="210px">Booking &amp; Customer</Th>
+                <Th fontSize="2xs" py={3.5} color="gray.500" minW="190px">Service &amp; Amount</Th>
+                <Th fontSize="2xs" py={3.5} color="gray.500" minW="180px">Scheduled Slot</Th>
+                <Th fontSize="2xs" py={3.5} color="gray.500" minW="220px">Status &amp; Next Step</Th>
+                <Th fontSize="2xs" py={3.5} color="gray.500" minW="180px">Technician</Th>
+                <Th
+                  fontSize="2xs"
+                  py={3.5}
+                  color="gray.500"
+                  textAlign="right"
+                  position="sticky"
+                  right={0}
+                  bg={isDark ? "gray.800" : "gray.50"}
+                  boxShadow="-4px 0 8px -4px rgba(0,0,0,0.08)"
+                  zIndex={2}
+                >
+                  Actions
+                </Th>
               </Tr>
             </Thead>
             <Tbody>
@@ -656,13 +760,31 @@ export default function ScheduledJobPoolTab({
               ) : displayedBookings.length === 0 ? (
                 <Tr>
                   <Td colSpan={6} py={12} textAlign="center">
-                    <Icon as={FaCalendarAlt} boxSize={8} color="gray.300" mb={2} />
-                    <Text fontSize="sm" fontWeight="700" color={isDark ? "gray.300" : "gray.700"}>
-                      No Scheduled Bookings Found
-                    </Text>
-                    <Text fontSize="xs" color="gray.500" mt={1}>
-                      There are currently no scheduled slot bookings matching the active tab and filters.
-                    </Text>
+                    <VStack spacing={2.5}>
+                      <Box
+                        p={3.5}
+                        borderRadius="full"
+                        bg={isDark ? "gray.800" : "gray.50"}
+                        color={hasPoolFilters ? "gray.400" : "teal.500"}
+                      >
+                        <Icon as={hasPoolFilters ? FaSearch : FaCheckCircle} boxSize={7} />
+                      </Box>
+                      <Text fontSize="sm" fontWeight="700" color={isDark ? "gray.200" : "gray.700"}>
+                        {hasPoolFilters
+                          ? "No scheduled bookings match these filters"
+                          : "No scheduled bookings in this view"}
+                      </Text>
+                      <Text fontSize="xs" color="gray.500" maxW="360px">
+                        {hasPoolFilters
+                          ? "Try clearing your search or status filter to see all scheduled appointments."
+                          : "New scheduled customer bookings will appear here automatically."}
+                      </Text>
+                      {hasPoolFilters && (
+                        <Button size="xs" variant="outline" onClick={resetPoolFilters}>
+                          Show all scheduled bookings
+                        </Button>
+                      )}
+                    </VStack>
                   </Td>
                 </Tr>
               ) : (
@@ -670,14 +792,10 @@ export default function ScheduledJobPoolTab({
                   const bId = booking._id || booking.id || "";
                   const shortId = bId ? bId.slice(-6).toUpperCase() : "—";
                   const pool = booking.scheduledPool || {};
-                  const isEscalated = pool.adminReviewStatus === "open";
                   const isReopening = reopeningId === bId;
 
                   const customerName = getBookingCustomerName(booking);
                   const customerPhone = getBookingCustomerPhone(booking);
-                  const address = formatFriendlyAddress(
-                    booking.address || booking.addressSnapshot
-                  );
 
                   const serviceName =
                     booking.serviceId?.serviceName ||
@@ -699,13 +817,24 @@ export default function ScheduledJobPoolTab({
                   const slotDateSource =
                     scheduleInfo.date || booking.scheduledAt;
                   const countdown = getAppointmentCountdown(
-                    booking.scheduledAt || slotDateSource
+                    booking.scheduledAt || slotDateSource,
+                    booking.status
                   );
 
-                  // Lifecycle & Pool status
+                  // Lifecycle & plain-language status
                   const rawStatus = String(booking?.status || "").toLowerCase();
                   const isClosed = ["cancelled", "canceled", "completed", "expired"].includes(rawStatus);
-                  const lifecycle = formatBookingLifecycleStatus(booking.status);
+                  const paymentStatusLower = String(
+                    booking?.paymentStatus || booking?.refundStatus || ""
+                  ).toLowerCase();
+                  const canReactivateClosed =
+                    isClosed &&
+                    ["cancelled", "canceled", "expired"].includes(rawStatus) &&
+                    !["refunded", "refund_initiated", "partial_refund"].includes(paymentStatusLower);
+                  const slaState = getBookingSlaStatus(booking);
+                  const isEscalated = !isClosed && pool.adminReviewStatus === "open";
+                  const isAttentionRow = isEscalated || slaState?.severity === "critical";
+                  const plainStatus = getBookingPlainStatus(booking);
                   const techInfo = getBookingTechnicianInfo(booking);
                   const currentTech = techInfo?.isCurrent ? techInfo : null;
                   const previousTech =
@@ -716,311 +845,208 @@ export default function ScheduledJobPoolTab({
                     techInfo?.latestAssignment?.releaseReason ||
                     booking.cancelReason;
 
+                  const rowBg = isAttentionRow
+                    ? isDark
+                      ? "rgb(55, 25, 25)"
+                      : "#FFF5F5"
+                    : isDark
+                    ? "gray.800"
+                    : "white";
+                  const rowHoverBg = isAttentionRow
+                    ? isDark
+                      ? "rgb(72, 30, 30)"
+                      : "#FED7D7"
+                    : isDark
+                    ? "gray.750"
+                    : "#F7FAFC";
+
                   return (
                     <Tr
                       key={bId}
-                      bg={isEscalated ? (isDark ? "rgba(220, 38, 38, 0.12)" : "red.50") : undefined}
-                      _hover={{
-                        bg: isEscalated
-                          ? isDark
-                            ? "rgba(220, 38, 38, 0.18)"
-                            : "red.100"
-                          : isDark
-                          ? "gray.750"
-                          : "gray.50",
-                      }}
+                      bg={rowBg}
+                      _hover={{ bg: rowHoverBg }}
+                      cursor={onOpenDrawer ? "pointer" : "default"}
+                      onClick={() => onOpenDrawer && bId && onOpenDrawer(bId)}
                       transition="background 0.15s ease"
                     >
                       {/* 1. Booking / Customer */}
-                      <Td py={3.5}>
-                        <HStack spacing={2.5} align="flex-start">
-                          <Avatar
-                            size="sm"
-                            name={customerName}
-                            bg="teal.500"
-                            color="white"
-                            fontSize="2xs"
-                            mt={0.5}
-                          />
-                          <VStack align="flex-start" spacing={0.5} minW={0}>
-                            <HStack spacing={1}>
-                              <Badge
-                                colorScheme="purple"
-                                variant="subtle"
-                                fontSize="2xs"
-                                px={1.5}
-                                borderRadius="md"
-                                fontFamily="mono"
-                              >
-                                #{shortId}
-                              </Badge>
-                              <Tooltip label="Copy full Booking ID" hasArrow>
-                                <IconButton
-                                  size="2xs"
-                                  variant="ghost"
-                                  icon={<FaCopy />}
-                                  onClick={() => copyToClipboard(bId, "Booking ID")}
-                                  aria-label="Copy ID"
-                                />
-                              </Tooltip>
-                            </HStack>
+                      <Td py={3}>
+                        <VStack align="flex-start" spacing={0.5} minW={0}>
+                          <HStack spacing={1.5}>
+                            <Badge
+                              colorScheme="purple"
+                              variant="subtle"
+                              fontSize="2xs"
+                              px={1.5}
+                              borderRadius="md"
+                              fontFamily="mono"
+                            >
+                              #{shortId}
+                            </Badge>
                             <Text fontWeight="700" fontSize="xs" noOfLines={1}>
                               {customerName}
                             </Text>
-                            {customerPhone && (
-                              <Text fontSize="2xs" color="gray.500" fontFamily="mono">
-                                {customerPhone}
-                              </Text>
-                            )}
-                            <Text
-                              fontSize="2xs"
-                              color="gray.400"
-                              noOfLines={1}
-                              maxW="210px"
-                              title={address}
-                            >
-                              {address}
+                          </HStack>
+                          {customerPhone && (
+                            <Text fontSize="2xs" color="gray.500" fontFamily="mono">
+                              {customerPhone}
                             </Text>
-                          </VStack>
-                        </HStack>
+                          )}
+                        </VStack>
                       </Td>
 
                       {/* 2. Service & Pricing */}
-                      <Td py={3.5}>
-                        <VStack align="flex-start" spacing={1}>
-                          <Text fontWeight="700" fontSize="xs" noOfLines={2} maxW="180px">
+                      <Td py={3}>
+                        <VStack align="flex-start" spacing={0.5}>
+                          <Text fontWeight="700" fontSize="xs" noOfLines={1} maxW="200px">
                             {serviceName}
                           </Text>
-                          <HStack spacing={2} flexWrap="wrap">
+                          <HStack spacing={1.5}>
                             <Text fontSize="xs" color="teal.600" fontWeight="800">
                               {formatFriendlyCurrency(amount)}
                             </Text>
                             {districtName && (
-                              <Badge
-                                colorScheme="gray"
-                                variant="outline"
-                                fontSize="2xs"
-                                borderRadius="full"
-                                px={1.5}
-                              >
-                                <HStack spacing={1}>
-                                  <Icon as={FaMapMarkerAlt} boxSize={2} />
-                                  <Text>{districtName}</Text>
-                                </HStack>
-                              </Badge>
+                              <Text fontSize="2xs" color="gray.500" noOfLines={1}>
+                                · {districtName}
+                              </Text>
                             )}
                           </HStack>
                         </VStack>
                       </Td>
 
                       {/* 3. Scheduled Slot Window */}
-                      <Td py={3.5}>
-                        <VStack align="flex-start" spacing={1}>
-                          {slotDateSource && (
-                            <HStack spacing={1.5}>
-                              <Icon as={FaCalendarAlt} color="teal.500" boxSize={3} />
-                              <Text fontWeight="700" fontSize="xs">
-                                {formatFriendlyDateTime(slotDateSource)}
-                              </Text>
-                            </HStack>
-                          )}
-
-                          {slotTimeLabel ? (
-                            <Badge
-                              colorScheme="purple"
-                              variant="subtle"
-                              fontSize="2xs"
-                              px={2.5}
-                              py={0.5}
-                              borderRadius="md"
-                              border="1px solid"
-                              borderColor={isDark ? "purple.700" : "purple.200"}
-                              fontWeight="700"
-                            >
-                              <HStack spacing={1}>
-                                <Icon as={FaClock} boxSize={2.5} />
-                                <Text>{slotTimeLabel}</Text>
-                              </HStack>
-                            </Badge>
-                          ) : (
-                            <Text fontSize="2xs" color="gray.400" fontStyle="italic">
-                              Exact slot window not tagged
-                            </Text>
-                          )}
-
-                          {countdown && (
-                            <Badge
-                              colorScheme={
-                                countdown.isOverdue
-                                  ? "red"
-                                  : countdown.isUrgent
-                                  ? "orange"
-                                  : "teal"
-                              }
-                              variant={countdown.isOverdue ? "solid" : "subtle"}
-                              fontSize="2xs"
-                              px={2}
-                              borderRadius="full"
-                            >
-                              {countdown.label}
-                            </Badge>
-                          )}
-                        </VStack>
-                      </Td>
-
-                      {/* 4. Booking & Pool Status */}
-                      <Td py={3.5}>
-                        <VStack align="flex-start" spacing={1.5}>
+                      <Td py={3}>
+                        <VStack align="flex-start" spacing={0.5}>
+                          <Text fontWeight="700" fontSize="xs">
+                            {slotDateSource ? formatFriendlyDateTime(slotDateSource) : "—"}
+                          </Text>
                           <HStack spacing={1.5} flexWrap="wrap">
-                            <StatusBadge
-                              colorScheme={lifecycle.colorScheme}
-                              label={lifecycle.label}
-                              variant="subtle"
-                              showDot
-                            />
-                            {isEscalated ? (
-                              <Badge
-                                colorScheme="red"
-                                variant="solid"
-                                fontSize="2xs"
-                                px={2}
-                                py={0.5}
-                                borderRadius="full"
-                              >
-                                Escalated
-                              </Badge>
-                            ) : isAssigned ? (
-                              <Badge
-                                colorScheme="green"
-                                variant="outline"
-                                fontSize="2xs"
-                                px={2}
-                                py={0.5}
-                                borderRadius="full"
-                              >
-                                Pool Assigned
-                              </Badge>
+                            {slotTimeLabel ? (
+                              <Text fontSize="2xs" color="purple.600" fontWeight="600">
+                                {slotTimeLabel}
+                              </Text>
                             ) : (
+                              <Text fontSize="2xs" color="gray.400">
+                                Unscheduled slot
+                              </Text>
+                            )}
+                            {countdown && (countdown.isOverdue || countdown.isUrgent) && (
                               <Badge
-                                colorScheme="teal"
-                                variant="outline"
-                                fontSize="2xs"
-                                px={2}
-                                py={0.5}
+                                colorScheme={countdown.isOverdue ? "red" : "orange"}
+                                variant="subtle"
+                                fontSize="3xs"
+                                px={1.5}
                                 borderRadius="full"
                               >
-                                Open in Pool
+                                {countdown.label}
                               </Badge>
                             )}
                           </HStack>
-
-                          {releaseReason && (
-                            <Text fontSize="2xs" color="red.600" fontWeight="600" noOfLines={1}>
-                              Reason: {getAssignmentReleaseLabel(releaseReason)}
-                            </Text>
-                          )}
-
-                          {pool.reviewNote && (
-                            <Text
-                              fontSize="2xs"
-                              color="gray.500"
-                              noOfLines={1}
-                              maxW="190px"
-                              title={pool.reviewNote}
-                            >
-                              Note: {pool.reviewNote}
-                            </Text>
-                          )}
                         </VStack>
                       </Td>
 
-                      {/* 5. Technician Assignment */}
-                      <Td py={3.5}>
-                        {currentTech ? (
-                          <HStack spacing={2} align="center">
-                            <Avatar
-                              size="xs"
-                              name={currentTech.name}
-                              bg="green.500"
-                              color="white"
-                              fontSize="2xs"
+                      {/* 4. Crisp Status Pill & SLA Warning */}
+                      <Td py={3}>
+                        <Tooltip
+                          label={[
+                            slaState?.detail || slaState?.hint,
+                            plainStatus.nextStep,
+                            releaseReason && !isClosed ? getAssignmentReleaseLabel(releaseReason) : null,
+                            pool.reviewNote ? `Note: ${pool.reviewNote}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" • ")}
+                          hasArrow
+                        >
+                          <HStack spacing={1.5} flexWrap="wrap">
+                            <StatusBadge
+                              colorScheme={plainStatus.colorScheme}
+                              label={plainStatus.label}
+                              variant="subtle"
+                              showDot
                             />
-                            <Box minW={0}>
-                              <HStack spacing={1.5}>
-                                <Text fontWeight="700" fontSize="xs" noOfLines={1}>
-                                  {currentTech.name}
-                                </Text>
-                                <Badge colorScheme="green" variant="solid" fontSize="3xs" px={1.5} borderRadius="full">
-                                  Assigned
-                                </Badge>
-                              </HStack>
-                              {currentTech.phone && (
-                                <Text fontSize="2xs" color="gray.500" fontFamily="mono">
-                                  {currentTech.phone}
-                                </Text>
-                              )}
-                            </Box>
-                          </HStack>
-                        ) : previousTech ? (
-                          <HStack spacing={2}>
-                            <Avatar
-                              size="xs"
-                              name={previousTech.name}
-                              bg="orange.400"
-                              color="white"
-                              fontSize="2xs"
-                            />
-                            <Box minW={0}>
-                              <Text fontWeight="700" fontSize="xs" color="gray.600" noOfLines={1}>
-                                {previousTech.name}
-                              </Text>
-                              <Badge colorScheme="orange" variant="subtle" fontSize="3xs" borderRadius="full">
-                                Released / Reassign Needed
+                            {slaState && (
+                              <Badge
+                                colorScheme={slaState.colorScheme}
+                                variant="solid"
+                                fontSize="3xs"
+                                px={1.5}
+                                py={0.5}
+                                borderRadius="full"
+                              >
+                                {slaState.label}
                               </Badge>
-                            </Box>
+                            )}
                           </HStack>
+                        </Tooltip>
+                      </Td>
+
+                      {/* 5. Technician */}
+                      <Td py={3}>
+                        {currentTech ? (
+                          <Text fontWeight="700" fontSize="xs" noOfLines={1}>
+                            {currentTech.name}
+                          </Text>
+                        ) : previousTech ? (
+                          <VStack align="flex-start" spacing={0}>
+                            <Text fontWeight="700" fontSize="xs" color="gray.600" noOfLines={1}>
+                              {previousTech.name}
+                            </Text>
+                            <Text fontSize="2xs" color="orange.600" fontWeight="600">
+                              {isClosed ? "Previously assigned" : "Dropped out"}
+                            </Text>
+                          </VStack>
                         ) : (
-                          <HStack spacing={1.5} color="gray.500">
-                            <Icon as={FaUserClock} boxSize={3.5} color="teal.500" />
-                            <VStack align="flex-start" spacing={0}>
-                              <Text fontSize="xs" fontWeight="600">
-                                Waiting in Pool
-                              </Text>
-                              <Text fontSize="3xs" color="gray.400">
-                                Available to nearby techs
-                              </Text>
-                            </VStack>
-                          </HStack>
+                          <Text fontSize="xs" color="gray.500" fontWeight="600">
+                            {rawStatus === "expired"
+                              ? "Expired"
+                              : rawStatus === "cancelled" || rawStatus === "canceled"
+                              ? "Cancelled"
+                              : rawStatus === "completed"
+                              ? "—"
+                              : "Unassigned"}
+                          </Text>
                         )}
                       </Td>
 
-                      {/* 6. Actions */}
-                      <Td py={3.5} textAlign="right">
+                      {/* 6. Pinned Actions */}
+                      <Td
+                        py={3.5}
+                        textAlign="right"
+                        position="sticky"
+                        right={0}
+                        bg={rowBg}
+                        boxShadow="-4px 0 8px -4px rgba(0,0,0,0.08)"
+                        zIndex={1}
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <HStack spacing={1.5} justify="flex-end">
                           {isClosed ? (
-                            <Badge
-                              colorScheme={
-                                rawStatus === "completed"
-                                  ? "purple"
-                                  : rawStatus === "expired"
-                                  ? "orange"
-                                  : "red"
-                              }
-                              variant="subtle"
-                              borderRadius="full"
-                              px={2.5}
-                              py={1}
-                              fontSize="2xs"
-                              fontWeight="700"
-                              textTransform="capitalize"
-                            >
-                              {rawStatus === "completed"
-                                ? "Completed"
-                                : rawStatus === "expired"
-                                ? "Expired"
-                                : "Cancelled"}
-                            </Badge>
-                          ) : !isAssigned ? (
+                            canReactivateClosed && canAssignDispatch ? (
+                              <Button
+                                size="xs"
+                                colorScheme="teal"
+                                variant="outline"
+                                borderRadius="8px"
+                                fontWeight="600"
+                                onClick={() => {
+                                  setSelectedDiscoveryBooking(booking);
+                                  setIsDiscoveryOpen(true);
+                                }}
+                              >
+                                Assign
+                              </Button>
+                            ) : onOpenDrawer ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                borderRadius="8px"
+                                onClick={() => onOpenDrawer(bId)}
+                              >
+                                Details
+                              </Button>
+                            ) : null
+                          ) : !isAssigned && canAssignDispatch ? (
                             <Button
                               size="xs"
                               colorScheme="teal"
@@ -1031,13 +1057,13 @@ export default function ScheduledJobPoolTab({
                                 setIsDiscoveryOpen(true);
                               }}
                             >
-                              Find Tech
+                              Assign
                             </Button>
-                          ) : (
+                          ) : isAssigned && canAssignDispatch ? (
                             <Button
                               size="xs"
-                              colorScheme="orange"
-                              variant="outline"
+                              colorScheme={slaState ? "red" : "orange"}
+                              variant={slaState ? "solid" : "outline"}
                               borderRadius="8px"
                               fontWeight="600"
                               onClick={() => {
@@ -1047,7 +1073,16 @@ export default function ScheduledJobPoolTab({
                             >
                               Reassign
                             </Button>
-                          )}
+                          ) : onOpenDrawer ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              borderRadius="8px"
+                              onClick={() => onOpenDrawer(bId)}
+                            >
+                              Details
+                            </Button>
+                          ) : null}
 
                           <Menu isLazy placement="bottom-end">
                             <MenuButton
@@ -1063,11 +1098,11 @@ export default function ScheduledJobPoolTab({
                                   icon={<FaEye />}
                                   onClick={() => onOpenDrawer(bId)}
                                 >
-                                  View Full Booking Details
+                                  View details
                                 </MenuItem>
                               )}
 
-                              {!isClosed && (
+                              {canAssignDispatch && (!isClosed || canReactivateClosed) && (
                                 <MenuItem
                                   icon={<FaTools />}
                                   onClick={() => {
@@ -1075,43 +1110,111 @@ export default function ScheduledJobPoolTab({
                                     setIsDiscoveryOpen(true);
                                   }}
                                 >
-                                  Discover Candidate Technicians
+                                  {canReactivateClosed
+                                    ? "Reactivate & assign technician"
+                                    : "Find & assign technician"}
                                 </MenuItem>
                               )}
 
-                              {isEscalated && !isClosed && (
+                              {canAssignDispatch && isEscalated && !isClosed && (
                                 <MenuItem
                                   icon={<FaBullhorn />}
                                   onClick={() => handleReopen(booking)}
                                   isDisabled={isReopening}
                                 >
-                                  Reopen to Pool
+                                  Send to technicians again
                                 </MenuItem>
                               )}
 
-                              {isAssigned && !isClosed && (
+                              {canAssignDispatch && isAssigned && !isClosed && (
+                                <>
+                                  <MenuItem
+                                    icon={<FaUserTimes />}
+                                    onClick={() => {
+                                      setSelectedReassignBooking(booking);
+                                      setIsReassignOpen(true);
+                                    }}
+                                  >
+                                    Reassign technician
+                                  </MenuItem>
+                                  <MenuItem
+                                    icon={<FaBullhorn />}
+                                    color="orange.500"
+                                    isDisabled={releasingId === bId}
+                                    onClick={() => handleReleaseTechnician(booking)}
+                                  >
+                                    Release tech &amp; reopen pool
+                                  </MenuItem>
+                                </>
+                              )}
+
+                              {canModifyBookings &&
+                                !isClosed &&
+                                ["in_progress", "started", "reached"].includes(rawStatus) && (
+                                  <MenuItem
+                                    icon={<FaCheckCircle />}
+                                    color="green.600"
+                                    isDisabled={completingId === bId}
+                                    onClick={() => handleForceComplete(booking)}
+                                  >
+                                    Mark completed
+                                  </MenuItem>
+                                )}
+
+                              {canAssignDispatch && !isAssigned && !isClosed && (
                                 <MenuItem
-                                  icon={<FaUserTimes />}
-                                  onClick={() => {
-                                    setSelectedReassignBooking(booking);
-                                    setIsReassignOpen(true);
-                                  }}
+                                  icon={<FaBullhorn />}
+                                  isDisabled={notifyingId === bId}
+                                  onClick={() => handleNotifyPoolTechs(booking)}
                                 >
-                                  Emergency Reassign (Swap)
+                                  Send reminder ping to technicians
                                 </MenuItem>
                               )}
 
-                              <MenuDivider />
+                              {canModifyBookings && (
+                                <>
+                                  <MenuDivider />
 
-                              <MenuItem
-                                icon={<FaCalendarAlt />}
-                                onClick={() => {
-                                  setSelectedReviewBooking(booking);
-                                  setIsReviewOpen(true);
-                                }}
-                              >
-                                Review Status &amp; Notes
-                              </MenuItem>
+                                  <MenuItem
+                                    icon={<FaCalendarAlt />}
+                                    onClick={() => {
+                                      setSelectedReviewBooking(booking);
+                                      setIsReviewOpen(true);
+                                    }}
+                                  >
+                                    Add follow-up note
+                                  </MenuItem>
+
+                                  {!isClosed && !["on_the_way", "reached", "in_progress"].includes(rawStatus) && (
+                                    <MenuItem
+                                      icon={<FaClock />}
+                                      onClick={() => setRescheduleBooking(booking)}
+                                    >
+                                      Change date or time
+                                    </MenuItem>
+                                  )}
+
+                                  {!isClosed && (
+                                    <MenuItem
+                                      icon={<FaBan />}
+                                      color="red.500"
+                                      onClick={() => setCancelBooking(booking)}
+                                    >
+                                      Cancel booking
+                                    </MenuItem>
+                                  )}
+
+                                  {isClosed && !booking?.isArchived && (
+                                    <MenuItem
+                                      icon={<FaArchive />}
+                                      color="purple.500"
+                                      onClick={() => setArchiveBooking(booking)}
+                                    >
+                                      Archive booking
+                                    </MenuItem>
+                                  )}
+                                </>
+                              )}
                             </MenuList>
                           </Menu>
                         </HStack>
@@ -1124,25 +1227,138 @@ export default function ScheduledJobPoolTab({
           </Table>
         </Box>
 
+        {/* Responsive Mobile Card View */}
+        {!loading && !(loadError && displayedBookings.length === 0) && displayedBookings.length > 0 && (
+          <VStack display={{ base: "flex", md: "none" }} spacing={3} p={3} align="stretch">
+            {displayedBookings.map((booking) => {
+              const bId = booking._id || booking.id || "";
+              const shortId = bId ? bId.slice(-6).toUpperCase() : "—";
+              const rawStatus = String(booking?.status || "").toLowerCase();
+              const isClosed = ["cancelled", "canceled", "completed", "expired"].includes(rawStatus);
+              const slaState = getBookingSlaStatus(booking);
+              const plainStatus = getBookingPlainStatus(booking);
+              const techInfo = getBookingTechnicianInfo(booking);
+              const currentTech = techInfo?.isCurrent ? techInfo : null;
+              const isAssigned = Boolean(currentTech);
+              const customerName = getBookingCustomerName(booking);
+              const scheduleInfo = getBookingScheduleInfo(booking);
+              const slotDateSource = scheduleInfo.date || booking.scheduledAt;
+
+              return (
+                <Box
+                  key={`mobile-${bId}`}
+                  p={3.5}
+                  borderRadius="10px"
+                  border="1px solid"
+                  borderColor={isDark ? "gray.700" : "gray.200"}
+                  bg={isDark ? "gray.800" : "white"}
+                  cursor={onOpenDrawer ? "pointer" : "default"}
+                  onClick={() => onOpenDrawer && bId && onOpenDrawer(bId)}
+                >
+                  <Flex justify="space-between" align="flex-start" gap={2} mb={2}>
+                    <VStack align="flex-start" spacing={0.5} minW={0}>
+                      <HStack spacing={1.5}>
+                        <Badge colorScheme="purple" variant="subtle" fontSize="2xs" fontFamily="mono">
+                          #{shortId}
+                        </Badge>
+                        <Text fontWeight="700" fontSize="sm">
+                          {customerName}
+                        </Text>
+                      </HStack>
+                      <Text fontSize="xs" color="gray.500" noOfLines={1}>
+                        {booking.serviceId?.serviceName || booking.serviceName || "Service"} •{" "}
+                        {formatFriendlyCurrency(getBookingAmount(booking))}
+                      </Text>
+                    </VStack>
+                    <HStack spacing={1.5} flexWrap="wrap" justify="flex-end">
+                      <StatusBadge
+                        colorScheme={plainStatus.colorScheme}
+                        label={plainStatus.label}
+                        variant="subtle"
+                        showDot
+                      />
+                      {slaState && (
+                        <Badge colorScheme={slaState.colorScheme} variant="solid" fontSize="3xs" borderRadius="full">
+                          {slaState.label}
+                        </Badge>
+                      )}
+                    </HStack>
+                  </Flex>
+
+                  <Text fontSize="2xs" color="gray.600" mb={2}>
+                    {plainStatus.nextStep}
+                  </Text>
+
+                  <Flex
+                    justify="space-between"
+                    align="center"
+                    pt={2}
+                    borderTop="1px solid"
+                    borderColor={isDark ? "gray.700" : "gray.100"}
+                    gap={2}
+                    flexWrap="wrap"
+                  >
+                    <HStack spacing={1.5}>
+                      <Icon as={FaCalendarAlt} color="teal.500" boxSize={3} />
+                      <Text fontSize="xs" fontWeight="600">
+                        {slotDateSource ? formatFriendlyDateTime(slotDateSource) : "No date"}
+                      </Text>
+                    </HStack>
+                    <HStack spacing={1.5} onClick={(e) => e.stopPropagation()}>
+                      {onOpenDrawer && (
+                        <Button size="xs" variant="outline" onClick={() => onOpenDrawer(bId)}>
+                          Details
+                        </Button>
+                      )}
+                      {canAssignDispatch && !isClosed && !isAssigned && (
+                        <Button
+                          size="xs"
+                          colorScheme="teal"
+                          onClick={() => {
+                            setSelectedDiscoveryBooking(booking);
+                            setIsDiscoveryOpen(true);
+                          }}
+                        >
+                          Assign
+                        </Button>
+                      )}
+                      {canAssignDispatch && !isClosed && isAssigned && (
+                        <Button
+                          size="xs"
+                          colorScheme={slaState ? "red" : "orange"}
+                          variant={slaState ? "solid" : "outline"}
+                          onClick={() => {
+                            setSelectedReassignBooking(booking);
+                            setIsReassignOpen(true);
+                          }}
+                        >
+                          Reassign
+                        </Button>
+                      )}
+                    </HStack>
+                  </Flex>
+                </Box>
+              );
+            })}
+          </VStack>
+        )}
+
         {/* Pagination */}
         {(totalDocs > 0 || displayedBookings.length > 0) && (
-          <Box
-            p={3}
-            borderTop="1px solid"
-            borderColor={isDark ? "gray.700" : "gray.200"}
-          >
-            <TablePagination
-              page={page}
-              limit={limit}
-              totalDocs={totalDocs || displayedBookings.length}
-              totalPages={totalPages || Math.ceil((totalDocs || displayedBookings.length) / limit) || 1}
-              onPageChange={setPage}
-              onLimitChange={(newLimit) => {
-                setLimit(newLimit);
-                setPage(1);
-              }}
-            />
-          </Box>
+          <TablePagination
+            page={page}
+            rowsPerPage={limit}
+            totalRows={totalDocs || displayedBookings.length}
+            indexOfFirst={(page - 1) * limit}
+            indexOfLast={Math.min(page * limit, totalDocs || displayedBookings.length)}
+            totalPages={totalPages || Math.ceil((totalDocs || displayedBookings.length) / limit) || 1}
+            onPageChange={setPage}
+            onRowsPerPageChange={(newLimit) => {
+              setLimit(newLimit);
+              setPage(1);
+            }}
+            label="pooled bookings"
+          />
         )}
       </Card>
 
@@ -1187,6 +1403,27 @@ export default function ScheduledJobPoolTab({
         isOpen={isConfigOpen}
         onClose={() => setIsConfigOpen(false)}
         onConfigSaved={() => fetchPoolData(true)}
+      />
+
+      <AdminCancelBookingModal
+        isOpen={Boolean(cancelBooking)}
+        onClose={() => setCancelBooking(null)}
+        booking={cancelBooking}
+        onSuccess={() => fetchPoolData(true)}
+      />
+
+      <AdminRescheduleBookingModal
+        isOpen={Boolean(rescheduleBooking)}
+        onClose={() => setRescheduleBooking(null)}
+        booking={rescheduleBooking}
+        onSuccess={() => fetchPoolData(true)}
+      />
+
+      <AdminArchiveBookingModal
+        isOpen={Boolean(archiveBooking)}
+        onClose={() => setArchiveBooking(null)}
+        booking={archiveBooking}
+        onSuccess={() => fetchPoolData(true)}
       />
     </Box>
   );

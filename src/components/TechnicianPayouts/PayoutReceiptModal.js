@@ -14,12 +14,15 @@ import {
   Divider,
   SimpleGrid,
   Flex,
+  Link,
+  Image,
   useColorMode,
 } from "@chakra-ui/react";
 import {
   FaFileInvoiceDollar,
   FaPrint,
   FaCheckCircle,
+  FaExternalLinkAlt,
 } from "react-icons/fa";
 import { getWithdrawalReceipt } from "api/wallet";
 import { formatInr } from "./FinancialBreakdown";
@@ -103,7 +106,11 @@ export default function PayoutReceiptModal({
   const netPaise = fin?.netPayoutAmountPaise ?? requestedPaise;
   const penaltyPaise = resolvePenaltyPaise(receipt);
   const commissionPaise = fin?.commissionDeductionPaise || 0;
+  const tdsPaise = fin?.tdsDeductedPaise ?? receipt?.tdsDeductedPaise ?? 0;
+  const tdsSection = fin?.tdsSection ?? receipt?.tdsSection ?? null;
   const otherPaise = fin?.otherDeductionsPaise || 0;
+  const payoutCode = receipt?.payoutCode || fin?.payoutCode || null;
+  const proofUrl = receipt?.proofUrl || fin?.proofUrl || null;
 
   const techName = tech.name || tech.fname || receipt?.technicianName || "Technician";
   const bank = receipt?.bankDetails || tech.bankDetails || {};
@@ -143,7 +150,7 @@ export default function PayoutReceiptModal({
                 {isPaid ? "Official Payout Disbursement Receipt" : "Payout Approval Summary"}
               </Text>
               <Text fontSize="xs" color="teal.200" fontFamily="mono">
-                Voucher #{receipt?.receiptNumber || receipt?.receiptId || withdrawalId}
+                Voucher #{payoutCode || receipt?.receiptNumber || receipt?.receiptId || withdrawalId}
               </Text>
             </Box>
           </HStack>
@@ -326,6 +333,20 @@ export default function PayoutReceiptModal({
                 </HStack>
               )}
 
+              {tdsPaise > 0 && (
+                <HStack justify="space-between" px={5} py={3} bg="orange.50" color="orange.900">
+                  <Box>
+                    <Text fontWeight="700">
+                      TDS Deducted{tdsSection ? ` (Sec ${tdsSection})` : ""}
+                    </Text>
+                    <Text fontSize="3xs" color="orange.700">
+                      Statutory tax withheld at source
+                    </Text>
+                  </Box>
+                  <Text fontWeight="800">-{formatInr(tdsPaise)}</Text>
+                </HStack>
+              )}
+
               {otherPaise > 0 && (
                 <HStack justify="space-between" px={5} py={3}>
                   <Box>
@@ -351,6 +372,45 @@ export default function PayoutReceiptModal({
               </HStack>
             </VStack>
           </Box>
+
+          {/* Attached Transfer Proof / Receipt Screenshot */}
+          {proofUrl && (
+            <Box
+              p={4}
+              borderRadius="14px"
+              bg={isDark ? "gray.800" : "white"}
+              border="1px solid"
+              borderColor={isDark ? "gray.700" : "gray.200"}
+            >
+              <HStack justify="space-between" mb={2}>
+                <Text fontSize="xs" fontWeight="800" textTransform="uppercase" letterSpacing="0.5px" color="gray.600">
+                  Uploaded Payment Proof / Receipt
+                </Text>
+                <Link
+                  href={proofUrl}
+                  isExternal
+                  color="teal.500"
+                  fontSize="xs"
+                  fontWeight="700"
+                  display="inline-flex"
+                  alignItems="center"
+                  gap={1}
+                >
+                  Open Original <FaExternalLinkAlt size={10} />
+                </Link>
+              </HStack>
+              {/\.(png|jpe?g|webp|gif)(\?|$)/i.test(proofUrl) && (
+                <Image
+                  src={proofUrl}
+                  alt="Payout transfer proof"
+                  maxH="200px"
+                  borderRadius="10px"
+                  border="1px solid"
+                  borderColor={isDark ? "gray.700" : "gray.200"}
+                />
+              )}
+            </Box>
+          )}
 
           {/* Electronic Verification Watermark */}
           <Box

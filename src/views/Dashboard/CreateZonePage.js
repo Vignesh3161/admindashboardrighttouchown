@@ -25,6 +25,9 @@ import {
   MdClear,
 } from "react-icons/md";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useAppSelector } from "store/hooks";
+import { selectIsOwner, selectUser } from "store/slices/authSlice";
+import { getAdminAssignedDistrictIds } from "config/accessPolicy";
 import ZoneMap from "components/Map/ZoneMap";
 import {
   findTnDistrict,
@@ -50,6 +53,8 @@ export default function CreateZonePage({ isEditing: isEditingProp }) {
   const { id: routeId } = useParams();
   const [searchParams] = useSearchParams();
   const toast = useAppToast();
+  const isOwner = useAppSelector(selectIsOwner);
+  const authUser = useAppSelector(selectUser);
 
   const isEditing = Boolean(isEditingProp || routeId);
   const zoneId = routeId || searchParams.get("id");
@@ -86,11 +91,21 @@ export default function CreateZonePage({ isEditing: isEditingProp }) {
         ]);
         if (!isMounted) return;
 
-        const distList = Array.isArray(distRes) ? distRes : distRes?.data || distRes?.result || [];
+        const distListRaw = Array.isArray(distRes) ? distRes : distRes?.data || distRes?.result || [];
+        const assignedSet = new Set(getAdminAssignedDistrictIds(authUser).map(String));
+        const distList = isOwner
+          ? distListRaw
+          : distListRaw.filter((d) => assignedSet.has(String(d._id || d.id || "")));
         const zoneList = Array.isArray(zoneRes) ? zoneRes : zoneRes?.data || zoneRes?.result || [];
 
         setDistricts(distList);
         setExistingZones(zoneList);
+        if (!presetDistrictId && !isEditing && !isOwner && distList.length > 0) {
+          setFormData((prev) => ({
+            ...prev,
+            operationalCityId: String(distList[0]._id || distList[0].id || ""),
+          }));
+        }
 
         if (presetDistrictId && !isEditing) {
           const parent = distList.find((d) => String(d._id) === String(presetDistrictId));

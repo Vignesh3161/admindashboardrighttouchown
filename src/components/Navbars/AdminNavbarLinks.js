@@ -20,20 +20,30 @@ import {
   MenuItem,
   MenuDivider,
   Icon,
+  Wrap,
+  WrapItem,
 } from "@chakra-ui/react";
 import { useAppToast } from "components/feedback";
 import { NavLink, useNavigate } from "react-router-dom";
 import { ChevronDownIcon } from "@chakra-ui/icons";
 import { FaBell } from "react-icons/fa";
-import { MdPerson, MdLogout, MdShield, MdPhone } from "react-icons/md";
+import { MdPerson, MdLogout, MdShield, MdPhone, MdAdminPanelSettings, MdLocationCity } from "react-icons/md";
 import ConfirmActionModal from "components/common/ConfirmActionModal";
+import LiveSocketBadge from "components/common/LiveSocketBadge";
 import { useAppDispatch, useAppSelector } from "store/hooks";
 import {
   logoutSession,
   selectUser,
   selectRole,
 } from "store/slices/authSlice";
-import { isAdminRole, isOwnerRole, normalizeRole } from "config/accessPolicy";
+import {
+  ADMIN_PERMISSION_MODULES,
+  getAdminAssignedDistricts,
+  hasActionPermission,
+  isAdminRole,
+  isOwnerRole,
+  normalizeRole,
+} from "config/accessPolicy";
 import {
   fetchInboxList,
   markInboxRead as markInboxReadThunk,
@@ -54,7 +64,9 @@ export default function AdminNavbarLinks() {
   const role = useAppSelector(selectRole);
   const normalizedRole = normalizeRole(role || user?.role);
   const isOwner = isOwnerRole(normalizedRole);
-  const roleLabel = isOwner ? "Owner" : isAdminRole(normalizedRole) ? "Admin" : "Account";
+  const isAdmin = isAdminRole(normalizedRole);
+  const assignedDistricts = isAdmin ? getAdminAssignedDistricts(user) : [];
+  const roleLabel = isOwner ? "Owner" : isAdmin ? "Admin" : "Account";
 
   const unreadCount = useAppSelector(selectInboxUnreadCount);
   const notifications = useAppSelector(selectInbox);
@@ -138,7 +150,7 @@ export default function AdminNavbarLinks() {
 
   return (
     <Flex alignItems="center" gap={3} flexShrink={0}>
-      {/* 0. Console Brand Badge */}
+      {/* 0. Console Brand Badge & Admin District Scope */}
       <HStack
         display={{ base: "none", sm: "flex" }}
         bg="whiteAlpha.200"
@@ -156,6 +168,117 @@ export default function AdminNavbarLinks() {
           {isOwner ? "OWNER CONSOLE" : "ADMIN CONSOLE"}
         </Text>
       </HStack>
+
+      <Box display={{ base: "none", md: "inline-flex" }}>
+        <LiveSocketBadge compact />
+      </Box>
+
+      {isAdmin && (
+        <Popover placement="bottom-end" isLazy>
+          <PopoverTrigger>
+            <Button
+              type="button"
+              display={{ base: "none", md: "inline-flex" }}
+              size="xs"
+              h="28px"
+              bg={assignedDistricts.length > 0 ? "whiteAlpha.200" : "orange.500"}
+              color="white"
+              border="1px solid"
+              borderColor="whiteAlpha.300"
+              borderRadius="full"
+              px={3}
+              leftIcon={<Icon as={MdLocationCity} boxSize={3.5} />}
+              rightIcon={<ChevronDownIcon boxSize={3.5} />}
+              _hover={{ bg: assignedDistricts.length > 0 ? "whiteAlpha.300" : "orange.600" }}
+              _focusVisible={{ outline: "2px solid white", outlineOffset: "2px" }}
+              aria-label="View assigned districts and permissions"
+            >
+              <Text fontSize="11px" fontWeight="700" noOfLines={1} maxW="175px">
+                {assignedDistricts.length > 0
+                  ? assignedDistricts.length === 1
+                    ? assignedDistricts[0].name
+                    : `${assignedDistricts[0].name} +${assignedDistricts.length - 1}`
+                  : "No District Assigned"}
+              </Text>
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent
+            w="310px"
+            borderRadius="14px"
+            boxShadow="xl"
+            border="1px solid"
+            borderColor="gray.200"
+            bg="white"
+            color="gray.800"
+            zIndex={2000}
+          >
+            <PopoverHeader fontWeight="800" fontSize="xs" borderBottom="1px solid" borderColor="gray.100" py={2.5} px={3.5}>
+              District Scope &amp; Screen Access
+            </PopoverHeader>
+            <PopoverBody p={3.5}>
+              <VStack align="stretch" spacing={3}>
+                <Box>
+                  <Text fontSize="2xs" fontWeight="700" color="gray.500" textTransform="uppercase" mb={1.5}>
+                    Assigned Districts ({assignedDistricts.length})
+                  </Text>
+                  {assignedDistricts.length > 0 ? (
+                    <Wrap spacing={1.5}>
+                      {assignedDistricts.map((d) => (
+                        <WrapItem key={d.id}>
+                          <Badge colorScheme="teal" variant="subtle" borderRadius="full" fontSize="2xs" px={2} py={0.5}>
+                            {d.name}
+                          </Badge>
+                        </WrapItem>
+                      ))}
+                    </Wrap>
+                  ) : (
+                    <Text fontSize="xs" color="orange.600" fontWeight="600">
+                      None assigned yet. Contact Owner.
+                    </Text>
+                  )}
+                </Box>
+
+                <Box>
+                  <Text fontSize="2xs" fontWeight="700" color="gray.500" textTransform="uppercase" mb={1.5}>
+                    Enabled Modules
+                  </Text>
+                  <Wrap spacing={1.5}>
+                    {ADMIN_PERMISSION_MODULES.filter((mod) =>
+                      hasActionPermission(user, mod.key, "view")
+                    ).map((mod) => (
+                      <WrapItem key={mod.key}>
+                        <Button
+                          as={NavLink}
+                          to={`/owner${mod.paths[0]}`}
+                          size="xs"
+                          variant="outline"
+                          colorScheme="teal"
+                          fontSize="2xs"
+                          h="22px"
+                          px={2}
+                        >
+                          {mod.label}
+                        </Button>
+                      </WrapItem>
+                    ))}
+                  </Wrap>
+                </Box>
+
+                <Button
+                  as={NavLink}
+                  to="/owner/profile"
+                  size="xs"
+                  variant="ghost"
+                  colorScheme="teal"
+                  justifyContent="space-between"
+                >
+                  Open My Workspace &amp; Permissions →
+                </Button>
+              </VStack>
+            </PopoverBody>
+          </PopoverContent>
+        </Popover>
+      )}
 
       {/* 1. Notifications Hub */}
       <Popover placement="bottom-end" onOpen={fetchNotificationsList}>
@@ -347,6 +470,14 @@ export default function AdminNavbarLinks() {
             <Badge colorScheme="teal" borderRadius="full" px={2} fontSize="3xs" mt={1.5}>
               {roleLabel} Access
             </Badge>
+            {isAdmin && (
+              <Text fontSize="10px" color="gray.600" mt={1.5} noOfLines={2}>
+                Districts:{" "}
+                {assignedDistricts.length > 0
+                  ? assignedDistricts.map((d) => d.name).join(", ")
+                  : "None assigned"}
+              </Text>
+            )}
           </Box>
 
           <MenuItem
@@ -364,19 +495,34 @@ export default function AdminNavbarLinks() {
           </MenuItem>
 
           {isOwner && (
-            <MenuItem
-              as={NavLink}
-              to="/owner/credentials"
-              icon={<MdShield size={16} color={BRAND_TEAL} />}
-              borderRadius="8px"
-              fontSize="xs"
-              fontWeight="500"
-              color="gray.700"
-              _hover={{ bg: "teal.50", color: "#008080" }}
-              py={2.5}
-            >
-              Credentials Management
-            </MenuItem>
+            <>
+              <MenuItem
+                as={NavLink}
+                to="/owner/permissions"
+                icon={<MdAdminPanelSettings size={16} color={BRAND_TEAL} />}
+                borderRadius="8px"
+                fontSize="xs"
+                fontWeight="500"
+                color="gray.700"
+                _hover={{ bg: "teal.50", color: "#008080" }}
+                py={2.5}
+              >
+                Admin Permissions
+              </MenuItem>
+              <MenuItem
+                as={NavLink}
+                to="/owner/credentials"
+                icon={<MdShield size={16} color={BRAND_TEAL} />}
+                borderRadius="8px"
+                fontSize="xs"
+                fontWeight="500"
+                color="gray.700"
+                _hover={{ bg: "teal.50", color: "#008080" }}
+                py={2.5}
+              >
+                Credentials Management
+              </MenuItem>
+            </>
           )}
 
           <MenuDivider my={1.5} borderColor="gray.100" />

@@ -28,8 +28,9 @@ import {
   logoutSession,
   selectIsPrivileged,
   selectIsAuthenticated,
+  selectUser,
 } from "store/slices/authSlice";
-import { normalizeRole } from "config/accessPolicy";
+import { getDefaultLandingPath, normalizeRole } from "config/accessPolicy";
 
 function AdminLogin() {
   const bgForm = useColorModeValue("white", "gray.800");
@@ -38,6 +39,7 @@ function AdminLogin() {
   const dispatch = useAppDispatch();
   const isPrivileged = useAppSelector(selectIsPrivileged);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const authUser = useAppSelector(selectUser);
   const isMountedRef = useRef(true);
 
   const mobileInputRef = useRef(null);
@@ -52,11 +54,11 @@ function AdminLogin() {
   // If a valid Owner/Admin session is present, bypass the login screen.
   useEffect(() => {
     if (isPrivileged) {
-      navigate("/owner/dashboard", { replace: true });
+      navigate(getDefaultLandingPath(authUser), { replace: true });
     } else if (isAuthenticated) {
       dispatch(logoutSession());
     }
-  }, [navigate, isPrivileged, isAuthenticated, dispatch]);
+  }, [navigate, isPrivileged, isAuthenticated, authUser, dispatch]);
 
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -227,7 +229,7 @@ function AdminLogin() {
         isClosable: true,
       });
 
-      navigate("/owner/dashboard", { replace: true });
+      navigate(getDefaultLandingPath(result?.user || { role }), { replace: true });
 
     } catch (err) {
       if (!isMountedRef.current) return;

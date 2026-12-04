@@ -40,8 +40,13 @@ export const updateWithdrawalSettings = (body) =>
 export const getGstSetting = () =>
   handle(apiClient.get("/admin/settings/gst"));
 
-export const updateGstSetting = (gstPercentage) =>
-  handle(apiClient.put("/admin/settings/gst", { gstPercentage }));
+export const updateGstSetting = (payload) =>
+  handle(
+    apiClient.put(
+      "/admin/settings/gst",
+      typeof payload === "object" && payload !== null ? payload : { gstPercentage: payload }
+    )
+  );
 
 export const resetGstSetting = () =>
   handle(apiClient.post("/admin/settings/gst/reset"));

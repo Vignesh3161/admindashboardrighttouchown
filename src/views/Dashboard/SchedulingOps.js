@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useLocation } from "react-router-dom";
 import {
   Alert,
@@ -9,7 +9,6 @@ import {
   Button,
   Center,
   Flex,
-  Heading,
   HStack,
   Icon,
   IconButton,
@@ -17,15 +16,9 @@ import {
   InputGroup,
   InputLeftElement,
   InputRightElement,
-  Menu,
-  MenuButton,
-  MenuDivider,
-  MenuItem,
-  MenuList,
   Select,
   SimpleGrid,
   Skeleton,
-  Switch,
   Tab,
   TabList,
   TabPanel,
@@ -40,22 +33,33 @@ import {
   Tr,
   VStack,
   Tabs,
+  Menu,
+  MenuButton,
+  MenuList,
+  MenuItem,
+  MenuDivider,
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+  PopoverBody,
   useColorMode,
 } from "@chakra-ui/react";
 import { FaTruckFast } from "react-icons/fa6";
 import {
+  FaArchive,
+  FaBan,
   FaBullhorn,
   FaCalendarAlt,
   FaCheck,
   FaCheckCircle,
-  FaChevronDown,
-  FaChevronRight,
   FaClock,
+  FaCog,
   FaCopy,
+  FaEllipsisV,
   FaExclamationTriangle,
   FaEye,
+  FaFilter,
   FaMapMarkerAlt,
-  FaMapMarkedAlt,
   FaMoneyBillWave,
   FaPlay,
   FaRedoAlt,
@@ -63,15 +67,15 @@ import {
   FaTimes,
   FaUserCheck,
   FaUserClock,
-  FaWrench,
 } from "react-icons/fa";
 import Card from "components/Card/Card.js";
 import { useAppToast } from "components/feedback";
 import TablePagination from "components/common/TablePagination";
 import RefreshButton from "components/common/RefreshButton";
+import LiveSocketBadge from "components/common/LiveSocketBadge";
 import StatusBadge from "components/common/StatusBadge";
 import ConfirmActionModal from "components/common/ConfirmActionModal";
-import { KpiCard } from "components/common";
+import { KpiCard, SegmentedTabs } from "components/common";
 
 import {
   getDispatchStats,
@@ -79,19 +83,34 @@ import {
   retryFailedDispatches,
   restartDispatchWorker,
   getAllSchedulingBookings,
-  retryDispatch,
+  requeueBookingOutbox,
+  rebroadcastBooking,
+  releaseBookingTechnician,
+  forceCompleteBooking,
 } from "api/scheduling";
+import {
+  ADMIN_BOOKING_EVENT,
+  ADMIN_DISPATCH_EVENT,
+  ADMIN_SCHEDULED_POOL_EVENT,
+} from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 import { listDistricts } from "api/districts";
+import { useAppSelector } from "store/hooks";
+import { selectIsOwner, selectRole, selectUser } from "store/slices/authSlice";
+import { getAdminAssignedDistrictIds, hasActionPermission } from "config/accessPolicy";
 
 import {
   formatFriendlyDateTime,
   formatFriendlyCurrency,
+  getBookingPlainStatus,
+  getBookingSlaStatus,
   getBookingTypeMeta,
   getBookingCustomerName,
   getBookingCustomerPhone,
   getBookingTechnicianInfo,
   getBookingScheduleInfo,
   getBookingAmount,
+  getNoShowClaimInfo,
 } from "components/Scheduling/schedulingFormatters";
 
 import BookingTrackingModal from "components/Scheduling/BookingTrackingModal";
@@ -100,8 +119,16 @@ import DispatchQueueTab from "components/Scheduling/DispatchQueueTab";
 import NoShowCompensationTab from "components/Scheduling/NoShowCompensationTab";
 import ZoneHealthTab from "components/Scheduling/ZoneHealthTab";
 import ScheduleSlotSettingsTab from "components/Scheduling/ScheduleSlotSettingsTab";
+import TechnicianBaseLocationTab from "components/Scheduling/TechnicianBaseLocationTab";
 import BookingDetailDrawer from "components/Scheduling/BookingDetailDrawer";
 import NoShowCompensationModal from "components/Scheduling/NoShowCompensationModal";
+import EligibleTechniciansDiscoveryModal from "components/Scheduling/EligibleTechniciansDiscoveryModal";
+import EmergencyReassignModal from "components/Scheduling/EmergencyReassignModal";
+import {
+  AdminCancelBookingModal,
+  AdminRescheduleBookingModal,
+  AdminArchiveBookingModal,
+} from "components/Scheduling/AdminBookingActionsModals";
 
 const bookingIdOf = (booking) =>
   String(booking?._id || booking?.bookingId || booking?.id || "");
@@ -113,36 +140,11 @@ const currentTechnicianOf = (booking) => {
   return technician?.isCurrent ? technician : null;
 };
 
-const noShowOf = (booking) =>
-  booking?.customerNoShow || booking?.noShow || null;
-
 const customerNameOf = (booking, lookup = null) =>
   getBookingCustomerName(booking, lookup);
 
 const customerPhoneOf = (booking, lookup = null) =>
   getBookingCustomerPhone(booking, lookup) || "No phone on file";
-
-const formatBookingLifecycleStatus = (rawStatus) => {
-  const s = String(rawStatus || "").trim().toLowerCase();
-  if (!s) return { label: "Pending", colorScheme: "gray" };
-  if (["completed"].includes(s)) return { label: "Completed", colorScheme: "teal" };
-  if (["in_progress", "started", "work_started"].includes(s))
-    return { label: "In Progress", colorScheme: "blue" };
-  if (["on_the_way", "reached", "arrived"].includes(s))
-    return { label: "On the Way", colorScheme: "cyan" };
-  if (["accepted", "confirmed", "assigned"].includes(s))
-    return { label: "Confirmed", colorScheme: "green" };
-  if (["searching", "pending", "open"].includes(s))
-    return { label: "Searching Tech", colorScheme: "orange" };
-  if (["cancelled", "canceled"].includes(s))
-    return { label: "Cancelled", colorScheme: "red" };
-  if (["expired"].includes(s))
-    return { label: "Expired", colorScheme: "orange" };
-  return {
-    label: s.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-    colorScheme: "gray",
-  };
-};
 
 const serviceNameOf = (booking) =>
   booking?.serviceName ||
@@ -220,21 +222,13 @@ const districtNameOf = (booking, lookup = {}) => {
 };
 
 const noShowStatusOf = (booking) => {
-  const noShow = noShowOf(booking);
-  return String(noShow?.compensationStatus || noShow?.status || "").toLowerCase();
+  const info = getNoShowClaimInfo(booking);
+  return info.compensationStatus && info.compensationStatus !== "none"
+    ? info.compensationStatus
+    : info.status;
 };
 
-const hasNoShowClaim = (booking) => {
-  const noShow = noShowOf(booking);
-  if (!noShow) return false;
-  return Boolean(
-    noShow.status ||
-      noShow.compensationStatus ||
-      noShow.amount ||
-      noShow.compensationPaise ||
-      noShow.reportedAt
-  );
-};
+const hasNoShowClaim = (booking) => getNoShowClaimInfo(booking).hasClaim;
 
 const noShowActionOf = (booking) => {
   if (!hasNoShowClaim(booking)) return null;
@@ -246,69 +240,16 @@ const noShowActionOf = (booking) => {
   return "approve";
 };
 
-const dispatchBadgeOf = (booking) => {
-  const status = String(booking?.status || "").toLowerCase();
-  if (hasNoShowClaim(booking)) {
-    const noShowStatus = noShowStatusOf(booking);
-    if (["paid", "settled", "posted"].includes(noShowStatus)) {
-      return {
-        label: "No-show settled",
-        colorScheme: "gray",
-        icon: FaCheckCircle,
-      };
-    }
-    if (noShowStatus === "approved") {
-      return {
-        label: "No-show approved",
-        colorScheme: "orange",
-        icon: FaCheckCircle,
-      };
-    }
-    if (["rejected", "declined"].includes(noShowStatus)) {
-      return {
-        label: "No-show rejected",
-        colorScheme: "red",
-        icon: FaTimes,
-      };
-    }
-    return {
-      label: "No-show reported",
-      colorScheme: "orange",
-      icon: FaExclamationTriangle,
-    };
-  }
-  if (status === "cancelled" || status === "canceled") {
-    return { label: "Cancelled", colorScheme: "gray", icon: FaTimes };
-  }
-  if (status === "completed") {
-    return { label: "Completed", colorScheme: "teal", icon: FaCheckCircle };
-  }
-  if (status === "expired") {
-    return { label: "Expired", colorScheme: "orange", icon: FaClock };
-  }
-  if (currentTechnicianOf(booking)) {
-    return {
-      label: "Technician assigned",
-      colorScheme: "teal",
-      icon: FaUserCheck,
-    };
-  }
-  if (technicianOf(booking)) {
-    return {
-      label: "Previously assigned",
-      colorScheme: "orange",
-      icon: FaUserClock,
-    };
-  }
-  return {
-    label: "Finding technician",
-    colorScheme: "gray",
-    icon: FaBullhorn,
-  };
-};
-
-const isCompletedBooking = (booking) =>
-  String(booking?.status || "").toLowerCase() === "completed";
+const ACTIVE_BOOKING_STATUS_SET = new Set([
+  "pending",
+  "broadcasted",
+  "open",
+  "accepted",
+  "on_the_way",
+  "reached",
+  "in_progress",
+  "started",
+]);
 
 const sortBySchedule = (direction) => (a, b) => {
   const aTime = scheduleTimeOf(a);
@@ -323,8 +264,21 @@ export default function SchedulingOps() {
   const toast = useAppToast();
   const { colorMode } = useColorMode();
   const isDark = colorMode === "dark";
+  const isOwner = useAppSelector(selectIsOwner);
+  const authUser = useAppSelector(selectUser);
+  const userRole = useAppSelector(selectRole);
+  const accessSubject = authUser || { role: userRole };
+  const canAssignDispatch =
+    isOwner || hasActionPermission(accessSubject, "scheduling", "assign_dispatch");
+  const canModifyBookings =
+    isOwner || hasActionPermission(accessSubject, "scheduling", "modify_bookings");
+  const assignedDistrictSet = useMemo(
+    () => new Set(getAdminAssignedDistrictIds(authUser).map(String)),
+    [authUser]
+  );
 
   const [activeMainTab, setActiveMainTab] = useState(0);
+  const [setupSubTab, setSetupSubTab] = useState("coverage");
   const [poolUrgentCount, setPoolUrgentCount] = useState(0);
   const [trackerBookingId, setTrackerBookingId] = useState("");
   const [isTrackerOpen, setIsTrackerOpen] = useState(false);
@@ -353,13 +307,26 @@ export default function SchedulingOps() {
       setBookingPage(1);
     }
   }, [location.search]);
+  const [bookingScope, setBookingScope] = useState("needs_action"); // 'needs_action' | 'history'
   const [bookingStatusFilter, setBookingStatusFilter] = useState("ALL");
   const [bookingTypeFilter, setBookingTypeFilter] = useState("ALL");
   const [bookingDistrictFilter, setBookingDistrictFilter] = useState("ALL");
   const [bookingSort, setBookingSort] = useState("NEWEST");
   const [districts, setDistricts] = useState([]);
   const [bookingPage, setBookingPage] = useState(1);
-  const [bookingLimit, setBookingLimit] = useState(15);
+  const [bookingLimit, setBookingLimit] = useState(25);
+  const [bookingTotal, setBookingTotal] = useState(0);
+  const [bookingTotalPages, setBookingTotalPages] = useState(1);
+  const [bookingSummary, setBookingSummary] = useState(null);
+  const hasSummaryRef = useRef(false);
+  const [missingBaseCount, setMissingBaseCount] = useState(0);
+  const [assignBookingTarget, setAssignBookingTarget] = useState(null);
+  const [reassignBookingTarget, setReassignBookingTarget] = useState(null);
+  const [releasingBookingId, setReleasingBookingId] = useState("");
+  const [completingBookingId, setCompletingBookingId] = useState("");
+  const [cancelBookingTarget, setCancelBookingTarget] = useState(null);
+  const [rescheduleBookingTarget, setRescheduleBookingTarget] = useState(null);
+  const [archiveBookingTarget, setArchiveBookingTarget] = useState(null);
   const [bookingRetryId, setBookingRetryId] = useState(null);
   const [copiedKey, setCopiedKey] = useState("");
 
@@ -369,7 +336,6 @@ export default function SchedulingOps() {
   const [telemetryLoading, setTelemetryLoading] = useState(true);
   const [telemetryError, setTelemetryError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
-  const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastUpdated, setLastUpdated] = useState(null);
 
   const [confirmAction, setConfirmAction] = useState("");
@@ -410,10 +376,43 @@ export default function SchedulingOps() {
   );
 
   const loadLiveBookings = useCallback(
-    async (isMounted = { current: true }, silent = false) => {
+    async (isMounted = { current: true }, silent = false, { forceSummary = false } = {}) => {
       if (!silent) setBookingsLoading(true);
 
-      const { data, error } = await getAllSchedulingBookings({ limit: 100 });
+      const params = {
+        page: bookingPage,
+        limit: bookingLimit,
+        scope: bookingScope,
+      };
+      if (hasSummaryRef.current && !forceSummary && !silent) {
+        params.skipSummary = "true";
+      }
+      if (bookingSearch.trim()) params.search = bookingSearch.trim();
+      if (bookingTypeFilter !== "ALL") {
+        params.bookingType = bookingTypeFilter === "SCHEDULED" ? "schedule" : bookingTypeFilter.toLowerCase();
+      }
+      if (bookingDistrictFilter !== "ALL") {
+        params.districtId = bookingDistrictFilter;
+      }
+      if (bookingStatusFilter === "STUCK_SLA") {
+        params.status = "STUCK_SLA";
+      } else if (bookingStatusFilter === "UNASSIGNED") {
+        params.assignment = "unassigned";
+      } else if (bookingStatusFilter === "ASSIGNED") {
+        params.assignment = "assigned";
+      } else if (bookingStatusFilter === "NOSHOW") {
+        params.hasNoShow = "true";
+      } else if (bookingStatusFilter === "IN_PROGRESS") {
+        params.status = "on_the_way,reached,in_progress";
+      } else if (bookingStatusFilter === "COMPLETED") {
+        params.status = "completed";
+      } else if (bookingStatusFilter === "CANCELLED") {
+        params.status = "cancelled";
+      } else if (bookingStatusFilter === "EXPIRED") {
+        params.status = "expired";
+      }
+
+      const { data, error } = await getAllSchedulingBookings(params);
 
       if (!isMounted.current) return;
       setBookingsLoading(false);
@@ -437,24 +436,41 @@ export default function SchedulingOps() {
         ? response
         : response?.bookings ?? response?.items ?? [];
       const customersList = response?.customers ?? [];
+      const paginationMeta = response?.pagination || {};
+      const totalFromApi = Number(
+        paginationMeta.total ?? response?.totalBookings ?? data?.total ?? items.length
+      );
+      const totalPagesFromApi = Number(
+        paginationMeta.totalPages ?? data?.totalPages ?? Math.max(1, Math.ceil(totalFromApi / bookingLimit))
+      );
+
       setBookings(items);
+      setBookingTotal(totalFromApi);
+      setBookingTotalPages(totalPagesFromApi);
+      if (response?.summary) {
+        hasSummaryRef.current = true;
+        setBookingSummary(response.summary);
+        if (typeof response.summary.noShowPendingCount === "number") {
+          setNoShowClaimsCount(response.summary.noShowPendingCount);
+        }
+      } else if (!params.skipSummary) {
+        const pendingNoShow = items.filter((booking) => {
+          const info = getNoShowClaimInfo(booking);
+          if (!info.hasClaim) return false;
+          const status =
+            info.compensationStatus && info.compensationStatus !== "none"
+              ? info.compensationStatus
+              : info.status;
+          return ["pending", "requested", "reported", "recorded"].includes(status);
+        }).length;
+        setNoShowClaimsCount(pendingNoShow);
+      }
+
       if (Array.isArray(customersList) && customersList.length > 0) {
         setCustomers(customersList);
       }
-
-      const pendingNoShow = items.filter((booking) => {
-        const noShow = noShowOf(booking);
-        const status = String(
-          noShow?.compensationStatus || noShow?.status || ""
-        ).toLowerCase();
-        return (
-          Boolean(noShow) &&
-          (status === "pending" || status === "requested" || status === "reported")
-        );
-      }).length;
-      setNoShowClaimsCount(pendingNoShow);
     },
-    [toast]
+    [toast, bookingPage, bookingLimit, bookingScope, bookingSearch, bookingTypeFilter, bookingStatusFilter, bookingDistrictFilter]
   );
 
   const loadDistricts = useCallback(async () => {
@@ -463,11 +479,14 @@ export default function SchedulingOps() {
     if (error) return;
 
     const response = data?.result ?? data?.data ?? data ?? [];
-    const items = Array.isArray(response)
+    const itemsRaw = Array.isArray(response)
       ? response
       : response?.districts ?? response?.items ?? [];
+    const items = isOwner
+      ? itemsRaw
+      : itemsRaw.filter((d) => assignedDistrictSet.has(String(d._id || d.id || "")));
     setDistricts(items);
-  }, []);
+  }, [isOwner, assignedDistrictSet]);
 
   useEffect(() => {
     const isMounted = { current: true };
@@ -488,30 +507,23 @@ export default function SchedulingOps() {
     };
   }, [loadTelemetry, loadLiveBookings, loadDistricts]);
 
-  useEffect(() => {
-    if (!autoRefresh) return undefined;
-
-    let active = true;
-    const timer = setInterval(async () => {
-      await Promise.all([
-        loadTelemetry({ current: active }, true),
-        loadLiveBookings({ current: active }, true),
-      ]);
-      if (active) setLastUpdated(new Date());
-    }, 30000);
-
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [autoRefresh, loadTelemetry, loadLiveBookings]);
+  useAdminLiveSync(
+    [ADMIN_BOOKING_EVENT, ADMIN_SCHEDULED_POOL_EVENT, ADMIN_DISPATCH_EVENT],
+    () => {
+      const isMounted = { current: true };
+      loadTelemetry(isMounted, true);
+      loadLiveBookings(isMounted, true, { forceSummary: true });
+      setLastUpdated(new Date());
+    },
+    { debounceMs: 400 }
+  );
 
   const handleRefreshAll = useCallback(async () => {
     setRefreshing(true);
     const isMounted = { current: true };
     await Promise.all([
       loadTelemetry(isMounted),
-      loadLiveBookings(isMounted),
+      loadLiveBookings(isMounted, false, { forceSummary: true }),
       loadDistricts(),
     ]);
     setRefreshing(false);
@@ -530,7 +542,7 @@ export default function SchedulingOps() {
       toast({
         title: "Failed dispatches requeued",
         description:
-          "Every failed job has been put back into the dispatch queue.",
+          "Undelivered alerts are being sent to technicians again.",
         status: "success",
         duration: 3000,
         isClosable: true,
@@ -541,8 +553,8 @@ export default function SchedulingOps() {
       const { error } = await restartDispatchWorker();
       if (error) throw new Error(error);
       toast({
-        title: "Dispatch worker restarted",
-        description: "Job matching has resumed. Live processing may take a few seconds to catch up.",
+        title: "Auto-dispatch restarted",
+        description: "Automatic job matching has resumed.",
         status: "success",
         duration: 3000,
         isClosable: true,
@@ -552,18 +564,23 @@ export default function SchedulingOps() {
     await handleRefreshAll();
   };
 
-  const handleRetryBooking = async (bookingId) => {
+  const handleRetryBooking = async (bookingOrId) => {
+    const isObj = bookingOrId && typeof bookingOrId === "object";
+    const bookingId = isObj ? bookingIdOf(bookingOrId) : String(bookingOrId || "");
     if (!bookingId) return;
+
+    const isUnassigned = isObj && !bookingOrId.technicianId && ["pending", "broadcasted"].includes(String(bookingOrId.status || "").toLowerCase());
     setBookingRetryId(bookingId);
-    const { error, status } = await retryDispatch(bookingId);
+    const { data, error, status } = isUnassigned
+      ? await rebroadcastBooking(bookingId)
+      : await requeueBookingOutbox(bookingId);
     setBookingRetryId(null);
 
     if (error) {
       if (status === 409) {
         toast({
-          title: "Already in the dispatch queue",
-          description:
-            "This booking is already being matched or broadcast to technicians.",
+          title: "Already active or assigned",
+          description: error,
           status: "info",
           duration: 3000,
           isClosable: true,
@@ -571,7 +588,7 @@ export default function SchedulingOps() {
         return;
       }
       toast.error(error, {
-        title: "Could not retry dispatch",
+        title: "Action failed",
         duration: 3000,
         isClosable: true,
       });
@@ -579,21 +596,68 @@ export default function SchedulingOps() {
     }
 
     toast({
-      title: "Dispatch requeued",
-      description: `Booking #${String(bookingId).slice(
-        -8
-      )} is back in the matching queue.`,
+      title: isUnassigned ? "Sent to technicians again" : "Alerts resent",
+      description:
+        data?.message ||
+        `Alerts updated for booking #${String(bookingId).slice(-6).toUpperCase()}.`,
       status: "success",
-      duration: 2500,
+      duration: 2800,
       isClosable: true,
     });
 
     const isMounted = { current: true };
     await Promise.all([
       loadTelemetry(isMounted, true),
-      loadLiveBookings(isMounted, true),
+      loadLiveBookings(isMounted, true, { forceSummary: true }),
     ]);
     setLastUpdated(new Date());
+  };
+
+  const handleReleaseTechnician = async (booking) => {
+    const id = bookingIdOf(booking);
+    if (!id) return;
+    setReleasingBookingId(id);
+    const { error } = await releaseBookingTechnician(id, {
+      reason: "Admin released unresponsive technician",
+    });
+    setReleasingBookingId("");
+    if (error) {
+      toast.error(error, { title: "Release failed" });
+      return;
+    }
+    toast({
+      title: "Technician released & reopened",
+      description:
+        getBookingTypeMeta(booking).key === "scheduled"
+          ? "Scheduled job returned to open pool without penalty."
+          : "Instant job is re-broadcasting to nearby technicians.",
+      status: "success",
+      duration: 3000,
+      isClosable: true,
+    });
+    await handleRefreshAll();
+  };
+
+  const handleForceComplete = async (booking) => {
+    const id = bookingIdOf(booking);
+    if (!id) return;
+    setCompletingBookingId(id);
+    const { error } = await forceCompleteBooking(id, {
+      reason: "Completed by admin from bookings dispatch",
+    });
+    setCompletingBookingId("");
+    if (error) {
+      toast.error(error, { title: "Completion failed" });
+      return;
+    }
+    toast({
+      title: "Booking marked completed",
+      description: "Service closed cleanly and technician slot freed.",
+      status: "success",
+      duration: 3000,
+      isClosable: true,
+    });
+    await handleRefreshAll();
   };
 
   const handleOpenDrawer = (bookingId) => {
@@ -629,22 +693,45 @@ export default function SchedulingOps() {
     setIsCompensationModalOpen(true);
   };
 
-  const assignedCount = useMemo(
+  const activeBookingsFallback = useMemo(
     () =>
-      bookings.filter((booking) => Boolean(currentTechnicianOf(booking))).length,
+      bookings.filter((b) =>
+        ACTIVE_BOOKING_STATUS_SET.has(String(b?.status || "").toLowerCase())
+      ),
     [bookings]
   );
 
-  const instantCount = useMemo(
-    () =>
-      bookings.filter(
-        (booking) => getBookingTypeMeta(booking).key === "instant"
-      ).length,
-    [bookings]
-  );
+  const liveActiveCount =
+    bookingSummary?.liveActiveCount ?? activeBookingsFallback.length;
+  const instantCount =
+    bookingSummary?.liveInstantCount ??
+    activeBookingsFallback.filter(
+      (booking) => getBookingTypeMeta(booking).key === "instant"
+    ).length;
+  const scheduledCount =
+    bookingSummary?.liveScheduledCount ??
+    Math.max(0, liveActiveCount - instantCount);
 
-  const scheduledCount = Math.max(0, bookings.length - instantCount);
-  const unassignedCount = Math.max(0, bookings.length - assignedCount);
+  const awaitingInstantCount =
+    bookingSummary?.awaitingInstantCount ??
+    activeBookingsFallback.filter(
+      (b) =>
+        !currentTechnicianOf(b) &&
+        ["pending", "broadcasted", "open"].includes(String(b?.status || "").toLowerCase()) &&
+        getBookingTypeMeta(b).key === "instant"
+    ).length;
+  const awaitingScheduledCount =
+    bookingSummary?.awaitingScheduledCount ??
+    activeBookingsFallback.filter(
+      (b) =>
+        !currentTechnicianOf(b) &&
+        ["pending", "broadcasted", "open"].includes(String(b?.status || "").toLowerCase()) &&
+        getBookingTypeMeta(b).key === "scheduled"
+    ).length;
+  const unassignedCount =
+    bookingSummary?.awaitingAssignmentCount ??
+    awaitingInstantCount + awaitingScheduledCount;
+  const historyTotalCount = bookingSummary?.historyCount ?? 0;
   const pendingCount = Number(stats?.pending ?? 0);
   const failedCount = Number(stats?.failed ?? 0);
 
@@ -659,12 +746,13 @@ export default function SchedulingOps() {
     ) && /(ok|run|oper|health|online|active)/.test(normalizedWorkerStatus);
 
   const lastUpdatedLabel = lastUpdated
-    ? lastUpdated.toLocaleTimeString("en-IN", {
+    ? `${lastUpdated.toLocaleTimeString("en-IN", {
+        timeZone: "Asia/Kolkata",
         hour: "numeric",
         minute: "2-digit",
         second: "2-digit",
         hour12: true,
-      })
+      })} IST`
     : "not loaded yet";
 
   const districtLookup = useMemo(() => {
@@ -710,6 +798,10 @@ export default function SchedulingOps() {
 
   const districtOptions = useMemo(() => {
     const counts = new Map();
+
+    Object.keys(districtLookup).forEach((id) => {
+      counts.set(id, 0);
+    });
 
     bookings.forEach((booking) => {
       const id = districtIdOf(booking) || "UNASSIGNED";
@@ -814,25 +906,14 @@ export default function SchedulingOps() {
     return list.sort(sortBySchedule(bookingSort === "LATEST" ? "desc" : "asc"));
   }, [filteredBookings, bookingSort, customerLookup]);
 
-  const latestBooking = useMemo(() => {
-    if (filteredBookings.length === 0) return null;
+  const isServerPaged = true;
 
-    return [...filteredBookings].sort(
-      (a, b) =>
-        createdTimeOf(b) - createdTimeOf(a) ||
-        scheduleTimeOf(b) - scheduleTimeOf(a)
-    )[0];
-  }, [filteredBookings]);
-
-  const pagedBookings = useMemo(() => {
-    const start = (bookingPage - 1) * bookingLimit;
-    return sortedBookings.slice(start, start + bookingLimit);
-  }, [sortedBookings, bookingPage, bookingLimit]);
+  const pagedBookings = sortedBookings;
 
   useEffect(() => {
-    const totalPages = Math.max(1, Math.ceil(sortedBookings.length / bookingLimit));
+    const totalPages = Math.max(1, bookingTotalPages);
     if (bookingPage > totalPages) setBookingPage(totalPages);
-  }, [sortedBookings.length, bookingLimit, bookingPage]);
+  }, [bookingTotalPages, bookingPage]);
 
   const hasActiveFilters =
     bookingSearch.trim() !== "" ||
@@ -855,11 +936,19 @@ export default function SchedulingOps() {
   const summaryCards = [
     {
       tab: 1,
+      onSelect: () => {
+        setBookingScope("needs_action");
+        setBookingStatusFilter("ALL");
+        setBookingPage(1);
+        setActiveMainTab(1);
+      },
       label: "Live Bookings",
-      value: bookings.length,
+      tooltip:
+        "Live bookings: active jobs waiting or in progress. Completed, cancelled, and expired jobs are excluded.",
+      value: liveActiveCount,
       footnote:
-        bookings.length === 0
-          ? "No bookings right now"
+        liveActiveCount === 0
+          ? "No active bookings right now"
           : `${instantCount} instant · ${scheduledCount} scheduled`,
       icon: FaCalendarAlt,
       iconBg: isDark ? "gray.700" : "teal.50",
@@ -867,12 +956,24 @@ export default function SchedulingOps() {
     },
     {
       tab: 0,
+      onSelect: () => {
+        if (awaitingScheduledCount > 0 || awaitingInstantCount === 0) {
+          setActiveMainTab(0);
+        } else {
+          setBookingScope("needs_action");
+          setBookingStatusFilter("UNASSIGNED");
+          setBookingPage(1);
+          setActiveMainTab(1);
+        }
+      },
       label: "Awaiting Assignment",
+      tooltip:
+        "Awaiting assignment: active bookings with no technician yet. Expired and cancelled jobs are excluded.",
       value: unassignedCount,
       footnote:
         unassignedCount > 0
-          ? `${unassignedCount} waiting for technician match`
-          : "All active bookings assigned",
+          ? `${awaitingScheduledCount} in Scheduled Pool · ${awaitingInstantCount} instant`
+          : "All active bookings have a technician",
       icon: FaUserClock,
       iconBg:
         unassignedCount > 0
@@ -892,13 +993,16 @@ export default function SchedulingOps() {
           : "gray.500",
     },
     {
-      tab: 2,
-      label: "Failed Dispatches",
+      tab: 3,
+      onSelect: () => setActiveMainTab(3),
+      label: "Failed Deliveries",
+      tooltip:
+        "Failed deliveries: booking alerts that were not delivered to technicians and need a retry.",
       value: failedCount,
       footnote:
         failedCount > 0
-          ? `${failedCount} jobs need manual retry`
-          : `${pendingCount} jobs queued in dispatch`,
+          ? `${failedCount} alert${failedCount === 1 ? "" : "s"} need manual retry`
+          : `${pendingCount} alert${pendingCount === 1 ? "" : "s"} sending now`,
       icon: FaExclamationTriangle,
       iconBg:
         failedCount > 0
@@ -918,12 +1022,15 @@ export default function SchedulingOps() {
           : "gray.500",
     },
     {
-      tab: 3,
+      tab: 2,
+      onSelect: () => setActiveMainTab(2),
       label: "No-Show Claims",
+      tooltip:
+        "No-show claims: customer absence reports waiting for admin review or UTR settlement.",
       value: noShowClaimsCount,
       footnote:
         noShowClaimsCount > 0
-          ? `${noShowClaimsCount} claims waiting for review`
+          ? `${noShowClaimsCount} claim${noShowClaimsCount === 1 ? "" : "s"} waiting for review`
           : "No unresolved claims",
       icon: FaMoneyBillWave,
       iconBg:
@@ -949,180 +1056,139 @@ export default function SchedulingOps() {
     confirmAction === "retry-all"
       ? {
           title: `Retry ${failedCount} failed ${
-            failedCount === 1 ? "dispatch" : "dispatches"
+            failedCount === 1 ? "alert" : "alerts"
           }?`,
           description:
-            "Every failed job will be put back into the dispatch queue and offered to eligible technicians again.",
-          confirmText: "Retry failed dispatches",
+            "Every undelivered booking alert will be sent to eligible technicians again.",
+          confirmText: "Retry failed alerts",
           confirmColorScheme: "red",
           icon: FaRedoAlt,
         }
       : {
-          title: "Restart the dispatch worker?",
+          title: "Restart auto-dispatch?",
           description:
-            "The worker will restart and resume technician matching. Live dispatch processing may pause for a few seconds.",
-          confirmText: "Restart worker",
+            "Automatic technician matching will restart and resume sending new bookings.",
+          confirmText: "Restart auto-dispatch",
           confirmColorScheme: "orange",
           icon: FaPlay,
         };
 
-  const renderDispatchBadge = (booking) => {
-    const state = dispatchBadgeOf(booking);
-    return (
-      <StatusBadge
-        colorScheme={state.colorScheme}
-        label={state.label}
-        variant="subtle"
-        showDot
-      />
-    );
-  };
-
   return (
     <Box pt={0} px={0} pb="40px">
-      <Box
-        position={{ base: "static", md: "sticky" }}
-        top={{ base: "0", md: "64px" }}
-        zIndex="900"
-        bg="gray.50"
-        pt={{ base: 1, md: 2 }}
-        pb={{ base: 2, md: 3 }}
-      >
+      {/* Compact Operations Header */}
       <Flex
-        direction={{ base: "column", xl: "row" }}
         justify="space-between"
-        align={{ base: "flex-start", xl: "center" }}
-        gap={4}
-        mb={2}
+        align="center"
+        gap={2}
+        mb={3}
+        flexWrap="wrap"
       >
-        <Box>
-          <HStack spacing={3} align="flex-start">
-            <Flex
-              w="46px"
-              h="46px"
-              borderRadius="14px"
-              bg="teal.500"
-              color="white"
-              align="center"
-              justify="center"
-              flexShrink={0}
-            >
-              <Icon as={FaTruckFast} boxSize={5} />
-            </Flex>
+        <HStack spacing={2} flexWrap="wrap">
+          <Tooltip
+            label={
+              isWorkerOk
+                ? "Automatic technician matching is running normally"
+                : "Auto-dispatch is paused — open Delivery Alerts > Advanced to restart"
+            }
+            hasArrow
+          >
             <Box>
-              <Heading as="h1" size="lg" fontWeight="900" letterSpacing="-0.4px">
-                Scheduling &amp; Dispatch
-              </Heading>
-              <Text fontSize="xs" color="gray.500" mt={0.5}>
-                Monitor live bookings, dispatch health, slot configuration, and technician assignments
-              </Text>
-            </Box>
-          </HStack>
-        </Box>
-
-        <VStack align={{ base: "flex-start", xl: "flex-end" }} spacing={2}>
-          <HStack spacing={2} flexWrap="wrap">
-            <Tooltip
-              label={
-                isWorkerOk
-                  ? "The dispatch worker is processing scheduled jobs"
-                  : "The dispatch worker may be paused or unhealthy"
-              }
-              hasArrow
-            >
               <StatusBadge
                 colorScheme={isWorkerOk ? "teal" : "red"}
-                label={isWorkerOk ? "Worker online" : "Worker offline"}
+                label={isWorkerOk ? "Auto-dispatch: On" : "Auto-dispatch: Paused"}
                 variant={isWorkerOk ? "subtle" : "solid"}
                 showDot
               />
-            </Tooltip>
+            </Box>
+          </Tooltip>
 
-            <HStack
-              spacing={2}
-              px={2.5}
-              py={1.5}
-              border="1px solid"
-              borderColor={isDark ? "gray.700" : "gray.200"}
-              borderRadius="full"
-              bg={isDark ? "gray.800" : "white"}
+          <Tooltip label={`Live socket feed · Updated ${lastUpdatedLabel}`} hasArrow>
+            <Box>
+              <LiveSocketBadge compact />
+            </Box>
+          </Tooltip>
+        </HStack>
+
+        <HStack spacing={2}>
+          {canAssignDispatch && failedCount > 0 && (
+            <Button
+              size="xs"
+              colorScheme="red"
+              leftIcon={<FaRedoAlt size={10} />}
+              borderRadius="8px"
+              fontWeight="700"
+              onClick={() => openConfirm("retry-all")}
             >
-              <Text fontSize="2xs" color="gray.500" fontWeight="700">
-                Updated {lastUpdatedLabel}
-              </Text>
-              <Box w="1px" h="12px" bg={isDark ? "gray.600" : "gray.200"} />
-              <Text fontSize="2xs" color="gray.500" fontWeight="700">
-                Auto
-              </Text>
-              <Switch
-                size="sm"
-                colorScheme="teal"
-                isChecked={autoRefresh}
-                onChange={(event) => setAutoRefresh(event.target.checked)}
-                aria-label="Auto refresh every 30 seconds"
-              />
-            </HStack>
-          </HStack>
+              Retry {failedCount} failed
+            </Button>
+          )}
 
-          <HStack spacing={2} flexWrap="wrap">
-            {failedCount > 0 && (
-              <Button
-                size="sm"
-                colorScheme="red"
-                leftIcon={<FaRedoAlt size={11} />}
-                borderRadius="10px"
-                fontWeight="700"
-                onClick={() => openConfirm("retry-all")}
-              >
-                Retry {failedCount} failed
-              </Button>
-            )}
-
-            <RefreshButton
-              isLoading={refreshing}
-              onClick={handleRefreshAll}
-              aria-label="Refresh scheduling and dispatch"
-            />
-          </HStack>
-        </VStack>
+          <RefreshButton
+            isLoading={refreshing}
+            onClick={handleRefreshAll}
+            size="xs"
+            aria-label="Refresh scheduling and dispatch"
+          />
+        </HStack>
       </Flex>
-      </Box>
 
-      {telemetryError && (
-        <Alert status="warning" borderRadius="12px" mb={4} fontSize="sm">
-          <AlertIcon />
-          <Box flex="1">
-            <Text fontWeight="800">Some live metrics could not be refreshed</Text>
-            <Text fontSize="xs">{telemetryError}</Text>
-          </Box>
-          <Button size="xs" variant="outline" onClick={handleRefreshAll}>
-            Try again
+      {!isWorkerOk && (
+        <Alert status="warning" borderRadius="10px" mb={3} py={2} fontSize="xs">
+          <AlertIcon boxSize={4} />
+          <Text flex="1" fontWeight="700">
+            Automatic technician matching is paused. Open Delivery Alerts to restart.
+          </Text>
+          <Button size="xs" colorScheme="orange" onClick={() => setActiveMainTab(3)}>
+            Open Alerts
           </Button>
         </Alert>
       )}
 
-      {/* KPI Summary Cards */}
-      <SimpleGrid columns={{ base: 1, sm: 2, xl: 4 }} spacing={3.5} mb={5}>
+      {telemetryError && (
+        <Alert status="warning" borderRadius="10px" mb={3} py={2} fontSize="xs">
+          <AlertIcon boxSize={4} />
+          <Text flex="1" fontWeight="700">
+            Could not refresh live metrics: {telemetryError}
+          </Text>
+          <Button size="xs" variant="outline" onClick={handleRefreshAll}>
+            Retry
+          </Button>
+        </Alert>
+      )}
+
+      {/* Clean 4-Card Summary Strip (hover for detail) */}
+      <SimpleGrid columns={{ base: 2, xl: 4 }} spacing={3} mb={4}>
         {summaryCards.map((card) => {
           const isSelected = activeMainTab === card.tab;
           return (
-            <KpiCard
-              key={card.label}
-              title={card.label}
-              value={card.value}
-              footnote={card.footnote}
-              icon={card.icon}
-              iconBg={card.iconBg}
-              iconColor={card.iconColor}
-              isLoading={overviewLoading}
-              cursor="pointer"
-              onClick={() => setActiveMainTab(card.tab)}
-              borderColor={isSelected ? (isDark ? "teal.400" : "teal.500") : undefined}
-              boxShadow={isSelected ? "md" : undefined}
-              role="button"
-              tabIndex={0}
-              aria-label={`Switch to ${card.label} tab`}
-            />
+            <Tooltip key={card.label} label={card.tooltip} hasArrow placement="top">
+              <Box>
+                <KpiCard
+                  title={card.label}
+                  value={card.value}
+                  icon={card.icon}
+                  iconBg={card.iconBg}
+                  iconColor={card.iconColor}
+                  isLoading={overviewLoading}
+                  cursor="pointer"
+                  onClick={() =>
+                    card.onSelect ? card.onSelect() : setActiveMainTab(card.tab)
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      if (card.onSelect) card.onSelect();
+                      else setActiveMainTab(card.tab);
+                    }
+                  }}
+                  borderColor={isSelected ? (isDark ? "teal.400" : "teal.500") : undefined}
+                  boxShadow={isSelected ? "md" : undefined}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Switch to ${card.label} tab`}
+                />
+              </Box>
+            </Tooltip>
           );
         })}
       </SimpleGrid>
@@ -1146,89 +1212,66 @@ export default function SchedulingOps() {
             px={{ base: 2, md: 4 }}
             borderBottom="1px solid"
             borderColor={isDark ? "gray.700" : "gray.200"}
-            overflowX="auto"
-            overflowY="hidden"
-            pb={1}
-            css={{
-              scrollbarWidth: "thin",
-              scrollbarColor: isDark ? "#0D9488 transparent" : "#14B8A6 transparent",
-              "&::-webkit-scrollbar": { height: "4px" },
-              "&::-webkit-scrollbar-track": { background: "transparent" },
-              "&::-webkit-scrollbar-thumb": {
-                background: isDark ? "#0D9488" : "#14B8A6",
-                borderRadius: "4px",
-              },
-            }}
+            display="flex"
+            flexWrap="wrap"
+            alignItems="center"
+            gap={1}
           >
-            <Tab fontWeight="700" fontSize="sm" py={3.5} px={{ base: 3, md: 4 }} whiteSpace="nowrap">
-              <HStack spacing={2}>
+            <Tab fontWeight="700" fontSize="sm" py={3} px={{ base: 2.5, md: 3.5 }} whiteSpace="nowrap">
+              <HStack spacing={1.5}>
                 <Icon as={FaBullhorn} boxSize={3.5} />
-                <Text>Scheduled Job Pool</Text>
-                {poolUrgentCount > 0 ? (
+                <Text>Scheduled Pool</Text>
+                {poolUrgentCount > 0 && (
                   <Badge colorScheme="red" variant="solid" borderRadius="full" px={2} fontSize="2xs">
-                    {poolUrgentCount} urgent
-                  </Badge>
-                ) : (
-                  <Badge colorScheme="teal" variant="subtle" borderRadius="full" px={2} fontSize="2xs">
-                    Live
+                    {poolUrgentCount}
                   </Badge>
                 )}
               </HStack>
             </Tab>
 
-            <Tab fontWeight="700" fontSize="sm" py={3.5} px={{ base: 3, md: 4 }} whiteSpace="nowrap">
-              <HStack spacing={2}>
+            <Tab fontWeight="700" fontSize="sm" py={3} px={{ base: 2.5, md: 3.5 }} whiteSpace="nowrap">
+              <HStack spacing={1.5}>
                 <Icon as={FaCalendarAlt} boxSize={3.5} />
                 <Text>Bookings</Text>
-                <Badge colorScheme="gray" borderRadius="full" px={2} fontSize="2xs">
-                  {bookings.length}
+                <Badge colorScheme="teal" variant="subtle" borderRadius="full" px={2} fontSize="2xs">
+                  {liveActiveCount}
                 </Badge>
               </HStack>
             </Tab>
 
-            <Tab fontWeight="700" fontSize="sm" py={3.5} px={{ base: 3, md: 4 }} whiteSpace="nowrap">
-              <HStack spacing={2}>
-                <Icon as={FaTruckFast} boxSize={3.5} />
-                <Text>Dispatch queue</Text>
-                <Badge
-                  colorScheme={failedCount > 0 ? "red" : "gray"}
-                  variant={failedCount > 0 ? "solid" : "subtle"}
-                  borderRadius="full"
-                  px={2}
-                  fontSize="2xs"
-                >
-                  {failedCount > 0 ? `${failedCount} failed` : `${pendingCount} pending`}
-                </Badge>
-              </HStack>
-            </Tab>
-
-            <Tab fontWeight="700" fontSize="sm" py={3.5} px={{ base: 3, md: 4 }} whiteSpace="nowrap">
-              <HStack spacing={2}>
+            <Tab fontWeight="700" fontSize="sm" py={3} px={{ base: 2.5, md: 3.5 }} whiteSpace="nowrap">
+              <HStack spacing={1.5}>
                 <Icon as={FaMoneyBillWave} boxSize={3.5} />
-                <Text>No-show claims</Text>
-                <Badge
-                  colorScheme={noShowClaimsCount > 0 ? "orange" : "gray"}
-                  variant={noShowClaimsCount > 0 ? "solid" : "subtle"}
-                  borderRadius="full"
-                  px={2}
-                  fontSize="2xs"
-                >
-                  {noShowClaimsCount}
-                </Badge>
+                <Text>No-Shows</Text>
+                {noShowClaimsCount > 0 && (
+                  <Badge colorScheme="orange" variant="solid" borderRadius="full" px={2} fontSize="2xs">
+                    {noShowClaimsCount}
+                  </Badge>
+                )}
               </HStack>
             </Tab>
 
-            <Tab fontWeight="700" fontSize="sm" py={3.5} px={{ base: 3, md: 4 }} whiteSpace="nowrap">
-              <HStack spacing={2}>
-                <Icon as={FaMapMarkedAlt} boxSize={3.5} />
-                <Text>Zone health</Text>
+            <Tab fontWeight="700" fontSize="sm" py={3} px={{ base: 2.5, md: 3.5 }} whiteSpace="nowrap">
+              <HStack spacing={1.5}>
+                <Icon as={FaTruckFast} boxSize={3.5} />
+                <Text>Delivery Alerts</Text>
+                {failedCount > 0 && (
+                  <Badge colorScheme="red" variant="solid" borderRadius="full" px={2} fontSize="2xs">
+                    {failedCount}
+                  </Badge>
+                )}
               </HStack>
             </Tab>
 
-            <Tab fontWeight="700" fontSize="sm" py={3.5} px={{ base: 3, md: 4 }} whiteSpace="nowrap">
-              <HStack spacing={2}>
-                <Icon as={FaClock} boxSize={3.5} />
-                <Text>Scheduled Slots</Text>
+            <Tab fontWeight="700" fontSize="sm" py={3} px={{ base: 2.5, md: 3.5 }} whiteSpace="nowrap">
+              <HStack spacing={1.5}>
+                <Icon as={FaCog} boxSize={3.5} />
+                <Text>Setup</Text>
+                {missingBaseCount > 0 && (
+                  <Badge colorScheme="orange" variant="solid" borderRadius="full" px={2} fontSize="2xs">
+                    {missingBaseCount}
+                  </Badge>
+                )}
               </HStack>
             </Tab>
           </TabList>
@@ -1247,233 +1290,8 @@ export default function SchedulingOps() {
               />
             </TabPanel>
 
-            {/* TAB 1: BOOKINGS */}
+            {/* TAB 1: BOOKINGS (Default = Needs action) */}
             <TabPanel px={{ base: 3, md: 5 }} py={5}>
-              {latestBooking && (
-                <Box
-                  mb={4}
-                  p={{ base: 4, md: 5 }}
-                  borderRadius="14px"
-                  border="1px solid"
-                  borderColor={isDark ? "teal.700" : "teal.200"}
-                  bg={isDark ? "gray.800" : "teal.50"}
-                >
-                  <Flex
-                    direction={{ base: "column", lg: "row" }}
-                    justify="space-between"
-                    align={{ base: "stretch", lg: "center" }}
-                    gap={4}
-                  >
-                    <Box minW={0}>
-                      <HStack spacing={2} flexWrap="wrap" mb={2}>
-                        <Badge
-                          colorScheme="teal"
-                          borderRadius="full"
-                          px={2.5}
-                          fontSize="2xs"
-                        >
-                          Latest job
-                        </Badge>
-                        <Text
-                          fontSize="xs"
-                          fontFamily="mono"
-                          fontWeight="800"
-                          color={isDark ? "teal.200" : "teal.700"}
-                        >
-                          #{bookingIdOf(latestBooking).slice(-8) || "—"}
-                        </Text>
-                        {renderDispatchBadge(latestBooking)}
-                      </HStack>
-
-                      <Text
-                        fontSize={{ base: "md", md: "lg" }}
-                        fontWeight="800"
-                        color={isDark ? "gray.100" : "gray.800"}
-                        noOfLines={1}
-                      >
-                        {customerNameOf(latestBooking, customerLookup)} ·{" "}
-                        {serviceNameOf(latestBooking)}
-                      </Text>
-
-                      <HStack
-                        spacing={{ base: 2, md: 4 }}
-                        mt={2}
-                        flexWrap="wrap"
-                        color={isDark ? "gray.400" : "gray.600"}
-                      >
-                        <HStack spacing={1.5}>
-                          <Icon as={FaMapMarkerAlt} boxSize={3} />
-                          <Text fontSize="xs" fontWeight="600">
-                            {districtNameOf(latestBooking, districtLookup)}
-                          </Text>
-                        </HStack>
-                        <HStack spacing={1.5}>
-                          <Icon as={FaCalendarAlt} boxSize={3} />
-                          <Text fontSize="xs" fontWeight="600">
-                            {scheduleLabelOf(latestBooking)}
-                          </Text>
-                        </HStack>
-                        <Text
-                          fontSize="sm"
-                          fontWeight="800"
-                          color={isDark ? "teal.200" : "teal.700"}
-                        >
-                          {formatFriendlyCurrency(
-                            bookingAmountOf(latestBooking)
-                          )}
-                        </Text>
-                      </HStack>
-                    </Box>
-
-                    <HStack spacing={2} flexShrink={0}>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        leftIcon={<FaEye size={10} />}
-                        isDisabled={!bookingIdOf(latestBooking)}
-                        onClick={() =>
-                          handleOpenDrawer(bookingIdOf(latestBooking))
-                        }
-                      >
-                        Details
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        leftIcon={<FaBullhorn size={10} />}
-                        isDisabled={!bookingIdOf(latestBooking)}
-                        onClick={() =>
-                          handleOpenTracker(bookingIdOf(latestBooking))
-                        }
-                      >
-                        Track
-                      </Button>
-                    </HStack>
-                  </Flex>
-                </Box>
-              )}
-
-              {/* PRIMARY TYPE SEPARATION SELECTOR */}
-              <Box
-                p={2.5}
-                mb={3.5}
-                borderRadius="14px"
-                border="1px solid"
-                borderColor={isDark ? "gray.700" : "gray.200"}
-                bg={isDark ? "gray.800" : "white"}
-                boxShadow="0 1px 3px 0 rgba(0, 0, 0, 0.03)"
-              >
-                <Flex
-                  direction={{ base: "column", md: "row" }}
-                  justify="space-between"
-                  align={{ base: "stretch", md: "center" }}
-                  gap={3}
-                >
-                  <HStack spacing={2} flexWrap="wrap">
-                    <Button
-                      size="sm"
-                      variant={bookingTypeFilter === "ALL" ? "solid" : "outline"}
-                      colorScheme="teal"
-                      borderRadius="10px"
-                      fontWeight="700"
-                      fontSize="xs"
-                      onClick={() => {
-                        setBookingTypeFilter("ALL");
-                        setBookingPage(1);
-                      }}
-                    >
-                      All Bookings
-                      <Badge
-                        ml={2}
-                        borderRadius="full"
-                        px={2}
-                        py={0.5}
-                        fontSize="2xs"
-                        colorScheme={bookingTypeFilter === "ALL" ? "whiteAlpha" : "teal"}
-                      >
-                        {bookings.length}
-                      </Badge>
-                    </Button>
-
-                    <Button
-                      size="sm"
-                      variant={bookingTypeFilter === "INSTANT" ? "solid" : "outline"}
-                      colorScheme="cyan"
-                      borderRadius="10px"
-                      fontWeight="700"
-                      fontSize="xs"
-                      leftIcon={<Icon as={FaTruckFast} />}
-                      onClick={() => {
-                        setBookingTypeFilter("INSTANT");
-                        setBookingPage(1);
-                      }}
-                    >
-                      Instant On-Demand
-                      <Badge
-                        ml={2}
-                        borderRadius="full"
-                        px={2}
-                        py={0.5}
-                        fontSize="2xs"
-                        colorScheme={bookingTypeFilter === "INSTANT" ? "whiteAlpha" : "cyan"}
-                      >
-                        {instantCount}
-                      </Badge>
-                    </Button>
-
-                    <Button
-                      size="sm"
-                      variant={bookingTypeFilter === "SCHEDULED" ? "solid" : "outline"}
-                      colorScheme="purple"
-                      borderRadius="10px"
-                      fontWeight="700"
-                      fontSize="xs"
-                      leftIcon={<Icon as={FaCalendarAlt} />}
-                      onClick={() => {
-                        setBookingTypeFilter("SCHEDULED");
-                        setBookingPage(1);
-                      }}
-                    >
-                      Scheduled Bookings
-                      <Badge
-                        ml={2}
-                        borderRadius="full"
-                        px={2}
-                        py={0.5}
-                        fontSize="2xs"
-                        colorScheme={bookingTypeFilter === "SCHEDULED" ? "whiteAlpha" : "purple"}
-                      >
-                        {scheduledCount}
-                      </Badge>
-                    </Button>
-                  </HStack>
-
-                  <HStack spacing={2} justify={{ base: "space-between", md: "flex-end" }}>
-                    <Badge
-                      colorScheme={
-                        bookingTypeFilter === "SCHEDULED"
-                          ? "purple"
-                          : bookingTypeFilter === "INSTANT"
-                          ? "cyan"
-                          : "teal"
-                      }
-                      variant="subtle"
-                      borderRadius="full"
-                      px={3}
-                      py={1}
-                      fontSize="xs"
-                      fontWeight="600"
-                    >
-                      {bookingTypeFilter === "SCHEDULED"
-                        ? `📅 ${filteredBookings.length} Scheduled Slot Appointment${filteredBookings.length !== 1 ? "s" : ""}`
-                        : bookingTypeFilter === "INSTANT"
-                        ? `⚡ ${filteredBookings.length} Instant On-Demand Job${filteredBookings.length !== 1 ? "s" : ""}`
-                        : `📋 ${filteredBookings.length} of ${bookings.length} Bookings`}
-                    </Badge>
-                  </HStack>
-                </Flex>
-              </Box>
-
               <Box
                 p={3.5}
                 mb={4}
@@ -1484,23 +1302,95 @@ export default function SchedulingOps() {
               >
                 <Flex
                   direction={{ base: "column", xl: "row" }}
-                  gap={3}
+                  gap={2.5}
                   align={{ base: "stretch", xl: "center" }}
                   justify="space-between"
                 >
                   <Flex
                     direction={{ base: "column", md: "row" }}
-                    gap={2.5}
+                    gap={2}
                     flex="1"
                     wrap="wrap"
                     align="center"
                   >
-                    <InputGroup size="sm" minW={{ base: "100%", md: "260px" }} flex="1">
+                    <HStack spacing={1.5} flexShrink={0}>
+                      <Button
+                        size="sm"
+                        variant={bookingScope === "needs_action" ? "solid" : "outline"}
+                        colorScheme="teal"
+                        borderRadius="8px"
+                        fontWeight="700"
+                        fontSize="xs"
+                        onClick={() => {
+                          setBookingScope("needs_action");
+                          setBookingStatusFilter("ALL");
+                          setBookingPage(1);
+                        }}
+                      >
+                        Needs action ({liveActiveCount})
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={bookingScope === "history" ? "solid" : "outline"}
+                        colorScheme="gray"
+                        borderRadius="8px"
+                        fontWeight="700"
+                        fontSize="xs"
+                        onClick={() => {
+                          setBookingScope("history");
+                          setBookingStatusFilter("ALL");
+                          setBookingPage(1);
+                        }}
+                      >
+                        History ({historyTotalCount})
+                      </Button>
+                    </HStack>
+
+                    <HStack
+                      spacing={1}
+                      p={0.5}
+                      borderRadius="8px"
+                      bg={isDark ? "gray.800" : "white"}
+                      border="1px solid"
+                      borderColor={isDark ? "gray.700" : "gray.200"}
+                      flexShrink={0}
+                    >
+                      {[
+                        { id: "ALL", label: "All" },
+                        { id: "INSTANT", label: "Instant" },
+                        { id: "SCHEDULED", label: "Scheduled" },
+                      ].map((opt) => (
+                        <Button
+                          key={opt.id}
+                          size="xs"
+                          variant={bookingTypeFilter === opt.id ? "solid" : "ghost"}
+                          colorScheme={
+                            bookingTypeFilter === opt.id
+                              ? opt.id === "INSTANT"
+                                ? "cyan"
+                                : opt.id === "SCHEDULED"
+                                ? "purple"
+                                : "teal"
+                              : "gray"
+                          }
+                          borderRadius="6px"
+                          fontWeight="700"
+                          onClick={() => {
+                            setBookingTypeFilter(opt.id);
+                            setBookingPage(1);
+                          }}
+                        >
+                          {opt.label}
+                        </Button>
+                      ))}
+                    </HStack>
+
+                    <InputGroup size="sm" minW={{ base: "100%", md: "220px" }} flex="1">
                       <InputLeftElement pointerEvents="none">
                         <Icon as={FaSearch} color="gray.400" />
                       </InputLeftElement>
                       <Input
-                        placeholder="Search booking ID, customer, service, technician..."
+                        placeholder="Search booking ID, customer, service, tech..."
                         value={bookingSearch}
                         onChange={(event) => {
                           setBookingSearch(event.target.value);
@@ -1528,7 +1418,7 @@ export default function SchedulingOps() {
                     <Select
                       size="sm"
                       w={{ base: "100%", sm: "auto" }}
-                      minW="150px"
+                      minW="155px"
                       value={bookingStatusFilter}
                       onChange={(event) => {
                         setBookingStatusFilter(event.target.value);
@@ -1538,73 +1428,95 @@ export default function SchedulingOps() {
                       bg={isDark ? "gray.800" : "white"}
                       aria-label="Filter bookings by status"
                     >
-                      <option value="ALL">All statuses</option>
-                      <option value="UNASSIGNED">Waiting for technician</option>
-                      <option value="ASSIGNED">Technician assigned</option>
-                      <option value="NOSHOW">No-show reported</option>
-                      <option value="COMPLETED">Completed</option>
-                      <option value="CANCELLED">Cancelled</option>
+                      {bookingScope === "history" ? (
+                        <>
+                          <option value="ALL">All history</option>
+                          <option value="COMPLETED">Completed</option>
+                          <option value="CANCELLED">Cancelled</option>
+                          <option value="EXPIRED">No technician found</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="ALL">All active</option>
+                          <option value="STUCK_SLA">Overtime / No action</option>
+                          <option value="UNASSIGNED">Waiting for technician</option>
+                          <option value="ASSIGNED">Technician confirmed</option>
+                          <option value="IN_PROGRESS">In progress / On the way</option>
+                          <option value="NOSHOW">No-show reported</option>
+                        </>
+                      )}
                     </Select>
 
-                    <Select
-                      size="sm"
-                      w={{ base: "100%", sm: "auto" }}
-                      minW="160px"
-                      value={bookingTypeFilter}
-                      onChange={(event) => {
-                        setBookingTypeFilter(event.target.value);
-                        setBookingPage(1);
-                      }}
-                      borderRadius="8px"
-                      bg={isDark ? "gray.800" : "white"}
-                      aria-label="Filter by booking type"
-                    >
-                      <option value="ALL">All booking types</option>
-                      <option value="INSTANT">Instant bookings ({instantCount})</option>
-                      <option value="SCHEDULED">
-                        Scheduled bookings ({scheduledCount})
-                      </option>
-                    </Select>
-
-                    <Select
-                      size="sm"
-                      w={{ base: "100%", sm: "auto" }}
-                      minW="150px"
-                      value={bookingDistrictFilter}
-                      onChange={(event) => {
-                        setBookingDistrictFilter(event.target.value);
-                        setBookingPage(1);
-                      }}
-                      borderRadius="8px"
-                      bg={isDark ? "gray.800" : "white"}
-                      aria-label="Filter bookings by district"
-                    >
-                      <option value="ALL">All districts</option>
-                      {districtOptions.map((district) => (
-                        <option key={district.id} value={district.id}>
-                          {district.name} ({district.count})
-                        </option>
-                      ))}
-                    </Select>
-
-                    <Select
-                      size="sm"
-                      w={{ base: "100%", sm: "auto" }}
-                      minW="140px"
-                      value={bookingSort}
-                      onChange={(event) => {
-                        setBookingSort(event.target.value);
-                        setBookingPage(1);
-                      }}
-                      borderRadius="8px"
-                      bg={isDark ? "gray.800" : "white"}
-                      aria-label="Sort bookings"
-                    >
-                      <option value="NEWEST">Newest created</option>
-                      <option value="SOONEST">Soonest scheduled</option>
-                      <option value="LATEST">Latest scheduled</option>
-                      <option value="CUSTOMER">Customer name</option>
-                    </Select>
+                    <Popover placement="bottom-end" isLazy>
+                      <PopoverTrigger>
+                        <Button
+                          size="sm"
+                          variant={
+                            bookingDistrictFilter !== "ALL" ||
+                            bookingSort !== "NEWEST"
+                              ? "solid"
+                              : "outline"
+                          }
+                          colorScheme={
+                            bookingDistrictFilter !== "ALL" ||
+                            bookingSort !== "NEWEST"
+                              ? "teal"
+                              : "gray"
+                          }
+                          leftIcon={<FaFilter size={10} />}
+                          borderRadius="8px"
+                          fontSize="xs"
+                        >
+                          More Filters
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent w="250px" borderRadius="12px" shadow="lg" zIndex={25}>
+                        <PopoverBody p={3}>
+                          <VStack align="stretch" spacing={2.5} fontSize="xs">
+                            <Box>
+                              <Text fontWeight="700" color="gray.600" mb={1}>
+                                District
+                              </Text>
+                              <Select
+                                size="xs"
+                                value={bookingDistrictFilter}
+                                onChange={(event) => {
+                                  setBookingDistrictFilter(event.target.value);
+                                  setBookingPage(1);
+                                }}
+                                borderRadius="6px"
+                              >
+                                <option value="ALL">All districts</option>
+                                {districtOptions.map((district) => (
+                                  <option key={district.id} value={district.id}>
+                                    {district.name}
+                                  </option>
+                                ))}
+                              </Select>
+                            </Box>
+                            <Box>
+                              <Text fontWeight="700" color="gray.600" mb={1}>
+                                Sort Order
+                              </Text>
+                              <Select
+                                size="xs"
+                                value={bookingSort}
+                                onChange={(event) => {
+                                  setBookingSort(event.target.value);
+                                  setBookingPage(1);
+                                }}
+                                borderRadius="6px"
+                              >
+                                <option value="NEWEST">Newest created</option>
+                                <option value="SOONEST">Soonest scheduled</option>
+                                <option value="LATEST">Latest scheduled</option>
+                                <option value="CUSTOMER">Customer name</option>
+                              </Select>
+                            </Box>
+                          </VStack>
+                        </PopoverBody>
+                      </PopoverContent>
+                    </Popover>
 
                     {hasActiveFilters && (
                       <Button
@@ -1614,14 +1526,14 @@ export default function SchedulingOps() {
                         leftIcon={<FaTimes size={10} />}
                         onClick={clearFilters}
                       >
-                        Clear filters
+                        Clear
                       </Button>
                     )}
                   </Flex>
 
                   <HStack spacing={2} justify={{ base: "space-between", xl: "flex-end" }} flexShrink={0}>
                     <Badge colorScheme="teal" variant="subtle" borderRadius="full" px={2.5} py={1} fontSize="xs">
-                      {pagedBookings.length} of {sortedBookings.length} bookings
+                      {bookingTotal} {bookingTotal === 1 ? "booking" : "bookings"}
                     </Badge>
                   </HStack>
                 </Flex>
@@ -1665,12 +1577,16 @@ export default function SchedulingOps() {
                         <Text fontWeight="800" color={isDark ? "gray.200" : "gray.700"}>
                           {hasActiveFilters
                             ? "No bookings match these filters"
-                            : "No scheduled bookings yet"}
+                            : bookingScope === "history"
+                            ? "No past bookings yet"
+                            : "All caught up — no bookings need action right now"}
                         </Text>
                         <Text fontSize="sm" color="gray.500" maxW="380px" textAlign="center">
                           {hasActiveFilters
                             ? "Try a different search or status, or clear the filters to see every booking."
-                            : "New customer bookings will appear here as soon as they are scheduled."}
+                            : bookingScope === "history"
+                            ? "Completed, cancelled, and expired bookings will appear here."
+                            : "New customer bookings will appear here automatically as they come in."}
                         </Text>
                         {hasActiveFilters && (
                           <Button size="sm" variant="outline" onClick={clearFilters}>
@@ -1691,19 +1607,28 @@ export default function SchedulingOps() {
                         <Table variant="simple" size="md">
                           <Thead bg={isDark ? "gray.700" : "gray.50"}>
                             <Tr>
-                              <Th py={3.5} fontSize="2xs">BOOKING ID &amp; TYPE</Th>
-                              <Th py={3.5} fontSize="2xs">CUSTOMER</Th>
-                              <Th py={3.5} fontSize="2xs">SERVICE &amp; AMOUNT</Th>
-                              <Th py={3.5} fontSize="2xs">
+                              <Th py={3.5} fontSize="2xs" minW="160px">BOOKING &amp; AREA</Th>
+                              <Th py={3.5} fontSize="2xs" minW="170px">CUSTOMER</Th>
+                              <Th py={3.5} fontSize="2xs" minW="190px">SERVICE &amp; AMOUNT</Th>
+                              <Th py={3.5} fontSize="2xs" minW="180px">
                                 {bookingTypeFilter === "SCHEDULED"
-                                  ? "SCHEDULED APPOINTMENT & SLOT"
+                                  ? "SCHEDULED TIME (IST)"
                                   : bookingTypeFilter === "INSTANT"
-                                  ? "DISPATCH TIMELINE"
-                                  : "SCHEDULED SLOT / DISPATCH"}
+                                  ? "REQUEST TIME (IST)"
+                                  : "TIME &amp; TYPE (IST)"}
                               </Th>
-                              <Th py={3.5} fontSize="2xs">BOOKING &amp; DISPATCH STATUS</Th>
-                              <Th py={3.5} fontSize="2xs">TECHNICIAN</Th>
-                              <Th py={3.5} fontSize="2xs" textAlign="right">
+                              <Th py={3.5} fontSize="2xs" minW="210px">STATUS &amp; NEXT STEP</Th>
+                              <Th py={3.5} fontSize="2xs" minW="175px">TECHNICIAN</Th>
+                              <Th
+                                py={3.5}
+                                fontSize="2xs"
+                                textAlign="right"
+                                position="sticky"
+                                right={0}
+                                bg={isDark ? "gray.700" : "gray.50"}
+                                zIndex={2}
+                                boxShadow="-4px 0 8px -4px rgba(0,0,0,0.08)"
+                              >
                                 ACTIONS
                               </Th>
                             </Tr>
@@ -1721,335 +1646,347 @@ export default function SchedulingOps() {
                                   : null;
                               const noShowAction = noShowActionOf(booking);
                               const typeMeta = getBookingTypeMeta(booking);
-                              const bookingCompleted = isCompletedBooking(booking);
                               const slotInfo = getBookingScheduleInfo(booking);
-                              const rawLifecycle = String(booking?.status || "").trim();
+                              const rawStatus = String(booking?.status || "").trim().toLowerCase();
+                              const plainStatus = getBookingPlainStatus(booking);
+                              const slaState = getBookingSlaStatus(booking);
+                              const isExpired = rawStatus === "expired";
+                              const isCancelled = ["cancelled", "canceled"].includes(rawStatus);
+                              const isCompleted = rawStatus === "completed";
+                              const isClosed = plainStatus.isClosed;
+                              const paymentStatusLower = String(
+                                booking?.paymentStatus || booking?.refundStatus || ""
+                              ).toLowerCase();
+                              const canReactivateClosed =
+                                isClosed &&
+                                (isCancelled || isExpired) &&
+                                !["refunded", "refund_initiated", "partial_refund"].includes(
+                                  paymentStatusLower
+                                );
+                              const customerDisplayName = customerNameOf(booking, customerLookup);
+                              const serviceDisplayName = serviceNameOf(booking);
+
+                              const primaryAction = noShowAction && canModifyBookings
+                                ? {
+                                    label: noShowAction === "mark_paid" ? "Mark paid" : "Review",
+                                    colorScheme: noShowAction === "mark_paid" ? "teal" : "orange",
+                                    icon: <FaMoneyBillWave size={10} />,
+                                    onClick: () => handleOpenCompensation(booking, noShowAction),
+                                  }
+                                : ((!currentTechnician && !isClosed) || canReactivateClosed) &&
+                                  canAssignDispatch
+                                ? {
+                                    label: "Assign",
+                                    colorScheme: "teal",
+                                    icon: <FaUserCheck size={10} />,
+                                    onClick: () => setAssignBookingTarget(booking),
+                                  }
+                                : currentTechnician && !isClosed && canAssignDispatch
+                                ? {
+                                    label: "Reassign",
+                                    colorScheme: slaState ? "red" : "orange",
+                                    variant: slaState ? "solid" : "outline",
+                                    icon: <FaUserClock size={10} />,
+                                    onClick: () => setReassignBookingTarget(booking),
+                                  }
+                                : {
+                                    label: "Details",
+                                    colorScheme: "gray",
+                                    variant: "outline",
+                                    icon: <FaEye size={10} />,
+                                    onClick: () => handleOpenDrawer(id),
+                                  };
 
                               return (
                                 <Tr
                                   key={id || `booking-${index}`}
+                                  bg={
+                                    slaState?.severity === "critical"
+                                      ? isDark
+                                        ? "rgba(155, 44, 44, 0.16)"
+                                        : "red.50"
+                                      : undefined
+                                  }
                                   _hover={{
                                     bg: isDark ? "gray.700" : "gray.50",
                                     cursor: "pointer",
                                   }}
                                   onClick={() => handleOpenDrawer(id)}
                                 >
-                                  <Td py={3.5}>
-                                    <VStack align="flex-start" spacing={1}>
-                                      <HStack spacing={1}>
+                                  <Td py={3}>
+                                    <VStack align="flex-start" spacing={0.5}>
+                                      <HStack spacing={1.5}>
                                         <Badge
                                           colorScheme="teal"
                                           variant="subtle"
-                                          fontSize="xs"
+                                          fontSize="2xs"
                                           fontFamily="mono"
                                           fontWeight="700"
                                           borderRadius="md"
-                                          px={2}
-                                          py={0.5}
+                                          px={1.5}
                                         >
-                                          #{id ? id.slice(-8) : "—"}
+                                          #{id ? id.slice(-6).toUpperCase() : "—"}
                                         </Badge>
-                                        {id && (
-                                          <Tooltip label="Copy booking ID" hasArrow>
-                                            <IconButton
-                                              size="2xs"
-                                              icon={
-                                                <Icon
-                                                  as={copiedKey === `bid_${id}` ? FaCheck : FaCopy}
-                                                  boxSize={2.5}
-                                                />
-                                              }
-                                              variant="ghost"
-                                              colorScheme={
-                                                copiedKey === `bid_${id}` ? "teal" : "gray"
-                                              }
-                                              onClick={(event) => {
-                                                event.stopPropagation();
-                                                copyToClipboard(id, `bid_${id}`, "Booking ID");
-                                              }}
-                                              aria-label="Copy booking ID"
-                                            />
-                                          </Tooltip>
-                                        )}
                                         <Badge
                                           colorScheme={typeMeta.key === "scheduled" ? "purple" : "cyan"}
                                           variant="subtle"
                                           borderRadius="full"
-                                          px={2}
-                                          py={0.5}
-                                          fontSize="2xs"
+                                          px={1.5}
+                                          fontSize="3xs"
                                           fontWeight="700"
                                         >
-                                          {typeMeta.key === "scheduled" ? "📅 SCHEDULED" : "⚡ INSTANT"}
+                                          {typeMeta.key === "scheduled" ? "Scheduled" : "Instant"}
                                         </Badge>
                                       </HStack>
-                                      <HStack spacing={1.5}>
-                                        <Icon as={FaMapMarkerAlt} boxSize={2.5} color="gray.400" />
-                                        <Text fontSize="2xs" color="gray.500" fontWeight="600" noOfLines={1}>
-                                          {districtNameOf(booking, districtLookup)}
-                                        </Text>
-                                      </HStack>
+                                      <Text fontSize="2xs" color="gray.500" fontWeight="600" noOfLines={1}>
+                                        {districtNameOf(booking, districtLookup)}
+                                      </Text>
                                     </VStack>
                                   </Td>
 
-                                  <Td py={3.5}>
-                                    <HStack spacing={2.5}>
-                                      <Avatar
-                                        size="sm"
-                                        name={customerNameOf(booking, customerLookup)}
-                                        bg="teal.500"
-                                        color="white"
+                                  <Td py={3} minW="150px" maxW="190px">
+                                    <VStack align="flex-start" spacing={0} minW={0}>
+                                      <Text fontSize="xs" fontWeight="700" noOfLines={1}>
+                                        {customerDisplayName}
+                                      </Text>
+                                      <Text
                                         fontSize="2xs"
-                                      />
-                                      <VStack align="flex-start" spacing={0}>
-                                        <Text fontSize="sm" fontWeight="700" noOfLines={1}>
-                                          {customerNameOf(booking, customerLookup)}
-                                        </Text>
-                                        <Text
-                                          fontSize="xs"
-                                          color="gray.500"
-                                          fontFamily="mono"
-                                          noOfLines={1}
-                                        >
-                                          {customerPhoneOf(booking, customerLookup)}
-                                        </Text>
-                                      </VStack>
-                                    </HStack>
+                                        color="gray.500"
+                                        fontFamily="mono"
+                                        noOfLines={1}
+                                      >
+                                        {customerPhoneOf(booking, customerLookup)}
+                                      </Text>
+                                    </VStack>
                                   </Td>
 
-                                  <Td py={3.5}>
+                                  <Td py={3} minW="170px" maxW="210px">
                                     <VStack align="flex-start" spacing={0.5}>
                                       <Text
-                                        fontSize="sm"
+                                        fontSize="xs"
                                         fontWeight="700"
                                         color={isDark ? "gray.100" : "gray.800"}
-                                        noOfLines={2}
-                                        maxW="200px"
+                                        noOfLines={1}
                                       >
-                                        {serviceNameOf(booking)}
+                                        {serviceDisplayName}
                                       </Text>
-                                      <Text fontSize="sm" fontWeight="800" color="teal.600">
+                                      <Text fontSize="xs" fontWeight="800" color="teal.600">
                                         {formatFriendlyCurrency(bookingAmountOf(booking))}
                                       </Text>
                                     </VStack>
                                   </Td>
 
-                                  <Td py={3.5}>
-                                    <VStack align="flex-start" spacing={1}>
-                                      <HStack spacing={1.5}>
-                                        <Icon as={FaCalendarAlt} boxSize={3} color="teal.500" />
-                                        <Text fontSize="xs" fontWeight="700">
-                                          {slotInfo.date
-                                            ? formatFriendlyDateTime(slotInfo.date)
-                                            : "Date unassigned"}
-                                        </Text>
-                                      </HStack>
-                                      {slotInfo.timeLabel ? (
-                                        <Badge
-                                          colorScheme="purple"
-                                          variant="subtle"
-                                          fontSize="2xs"
-                                          px={2.5}
-                                          py={0.5}
-                                          borderRadius="md"
-                                          border="1px solid"
-                                          borderColor={isDark ? "purple.700" : "purple.200"}
-                                          fontWeight="700"
-                                        >
-                                          <HStack spacing={1}>
-                                            <Icon as={FaClock} boxSize={2.5} />
-                                            <Text>{slotInfo.timeLabel}</Text>
-                                          </HStack>
-                                        </Badge>
-                                      ) : typeMeta.key === "instant" ? (
-                                        <Badge
-                                          colorScheme="cyan"
-                                          variant="subtle"
-                                          fontSize="2xs"
-                                          px={2}
-                                          py={0.5}
-                                          borderRadius="full"
-                                        >
-                                          <HStack spacing={1}>
-                                            <Icon as={FaTruckFast} boxSize={2.5} />
-                                            <Text>Instant On-Demand</Text>
-                                          </HStack>
-                                        </Badge>
-                                      ) : (
-                                        <Badge
-                                          colorScheme="gray"
-                                          variant="outline"
-                                          fontSize="2xs"
-                                          px={2}
-                                          borderRadius="full"
-                                        >
-                                          {typeMeta.label || "Scheduled"}
-                                        </Badge>
-                                      )}
+                                  <Td py={3}>
+                                    <VStack align="flex-start" spacing={0.5}>
+                                      <Text fontSize="xs" fontWeight="700">
+                                        {slotInfo.date
+                                          ? formatFriendlyDateTime(slotInfo.date)
+                                          : "—"}
+                                      </Text>
+                                      <Text fontSize="2xs" color="gray.500" fontWeight="600">
+                                        {slotInfo.timeLabel
+                                          ? slotInfo.timeLabel
+                                          : typeMeta.key === "instant"
+                                          ? "On-demand"
+                                          : "Scheduled"}
+                                      </Text>
                                     </VStack>
                                   </Td>
 
-                                  <Td py={3.5}>
-                                    <VStack align="flex-start" spacing={1}>
-                                      {renderDispatchBadge(booking)}
-                                      {rawLifecycle && (() => {
-                                        const lifeMeta = formatBookingLifecycleStatus(rawLifecycle);
-                                        return (
-                                          <Badge
-                                            colorScheme={lifeMeta.colorScheme}
-                                            variant="outline"
-                                            fontSize="3xs"
-                                            borderRadius="full"
-                                            px={2}
-                                            py={0.5}
-                                            fontWeight="600"
-                                          >
-                                            Booking: {lifeMeta.label}
-                                          </Badge>
-                                        );
-                                      })()}
-                                    </VStack>
-                                  </Td>
-
-                                  <Td py={3.5}>
-                                    {currentTechnician ? (
-                                      <HStack spacing={2.5} align="center">
-                                        <Avatar
-                                          size="xs"
-                                          name={currentTechnician.name || "Technician"}
-                                          bg="teal.500"
-                                          color="white"
-                                          fontSize="2xs"
+                                  <Td py={3}>
+                                    <Tooltip
+                                      label={
+                                        slaState?.detail ||
+                                        plainStatus.nextStep ||
+                                        plainStatus.label
+                                      }
+                                      hasArrow
+                                    >
+                                      <HStack spacing={1.5} flexWrap="wrap">
+                                        <StatusBadge
+                                          colorScheme={plainStatus.colorScheme}
+                                          label={plainStatus.label}
+                                          variant="subtle"
+                                          showDot
                                         />
-                                        <VStack align="flex-start" spacing={0} minW={0}>
-                                          <HStack spacing={1.5}>
-                                            <Text fontSize="sm" fontWeight="700" noOfLines={1}>
-                                              {currentTechnician.name || "Technician"}
-                                            </Text>
-                                            <Badge
-                                              colorScheme="green"
-                                              variant="solid"
-                                              fontSize="3xs"
-                                              px={1.5}
-                                              borderRadius="full"
-                                            >
-                                              Assigned
-                                            </Badge>
-                                          </HStack>
-                                          {currentTechnician.mobileNumber && (
-                                            <Text
-                                              fontSize="2xs"
-                                              color="gray.500"
-                                              fontFamily="mono"
-                                            >
-                                              {currentTechnician.mobileNumber}
-                                            </Text>
-                                          )}
-                                        </VStack>
-                                      </HStack>
-                                    ) : previousTechnician ? (
-                                      <HStack spacing={2.5} align="center">
-                                        <Avatar
-                                          size="xs"
-                                          name={previousTechnician.name || "Technician"}
-                                          bg="orange.400"
-                                          color="white"
-                                          fontSize="2xs"
-                                        />
-                                        <VStack align="flex-start" spacing={0} minW={0}>
-                                          <Text
-                                            fontSize="sm"
-                                            fontWeight="700"
-                                            color="gray.600"
-                                            noOfLines={1}
-                                          >
-                                            {previousTechnician.name || "Technician"}
-                                          </Text>
+                                        {slaState && (
                                           <Badge
-                                            colorScheme="orange"
-                                            variant="subtle"
+                                            colorScheme={slaState.colorScheme}
+                                            variant="solid"
                                             fontSize="3xs"
-                                            borderRadius="full"
                                             px={1.5}
+                                            py={0.5}
+                                            borderRadius="full"
                                           >
-                                            Released / Reassign Needed
+                                            {slaState.label}
                                           </Badge>
-                                        </VStack>
+                                        )}
                                       </HStack>
+                                    </Tooltip>
+                                  </Td>
+
+                                  <Td py={3}>
+                                    {currentTechnician ? (
+                                      <VStack align="flex-start" spacing={0} minW={0}>
+                                        <Text fontSize="xs" fontWeight="700" noOfLines={1}>
+                                          {currentTechnician.name || "Technician"}
+                                        </Text>
+                                        <Text fontSize="2xs" color="green.600" fontWeight="600">
+                                          Confirmed
+                                        </Text>
+                                      </VStack>
+                                    ) : previousTechnician && !isClosed ? (
+                                      <VStack align="flex-start" spacing={0} minW={0}>
+                                        <Text fontSize="xs" fontWeight="700" color="gray.600" noOfLines={1}>
+                                          {previousTechnician.name || "Technician"}
+                                        </Text>
+                                        <Text fontSize="2xs" color="orange.600" fontWeight="600">
+                                          Dropped out
+                                        </Text>
+                                      </VStack>
                                     ) : (
-                                      <HStack spacing={1.5} color="gray.500">
-                                        <Icon as={FaUserClock} boxSize={3} color={bookingCompleted ? "gray.400" : "orange.400"} />
-                                        <Badge
-                                          colorScheme={bookingCompleted ? "gray" : "orange"}
-                                          variant="subtle"
-                                          fontSize="2xs"
-                                          borderRadius="full"
-                                          px={2}
-                                          py={0.5}
-                                        >
-                                          {bookingCompleted
-                                            ? "No technician recorded"
-                                            : "Auto-matching"}
-                                        </Badge>
-                                      </HStack>
+                                      <Text fontSize="xs" color="gray.500" fontWeight="600">
+                                        {isExpired
+                                          ? "Expired"
+                                          : isCancelled
+                                          ? "Cancelled"
+                                          : isCompleted
+                                          ? "—"
+                                          : "Unassigned"}
+                                      </Text>
                                     )}
                                   </Td>
 
-                                  <Td py={3.5} onClick={(event) => event.stopPropagation()}>
+                                  <Td
+                                    py={3.5}
+                                    position="sticky"
+                                    right={0}
+                                    bg={isDark ? "gray.800" : "white"}
+                                    boxShadow="-4px 0 8px -4px rgba(0,0,0,0.08)"
+                                    onClick={(event) => event.stopPropagation()}
+                                  >
                                     <HStack spacing={1.5} justify="flex-end">
                                       <Button
                                         size="xs"
-                                        variant="outline"
-                                        leftIcon={<FaEye size={10} />}
-                                        onClick={() => handleOpenDrawer(id)}
+                                        colorScheme={primaryAction.colorScheme}
+                                        variant={primaryAction.variant || "solid"}
+                                        leftIcon={primaryAction.icon}
+                                        onClick={primaryAction.onClick}
                                       >
-                                        Details
+                                        {primaryAction.label}
                                       </Button>
 
-                                      <Tooltip
-                                        label="See which technicians accepted, rejected, or expired"
-                                        hasArrow
-                                      >
-                                        <Button
+                                      <Menu placement="bottom-end" isLazy>
+                                        <MenuButton
+                                          as={IconButton}
                                           size="xs"
                                           variant="ghost"
-                                          colorScheme="gray"
-                                          leftIcon={<FaBullhorn size={10} />}
-                                          onClick={() => handleOpenTracker(id)}
-                                        >
-                                          Track
-                                        </Button>
-                                      </Tooltip>
-
-                                      <Tooltip label="Send to dispatch queue again" hasArrow>
-                                        <IconButton
-                                          size="xs"
-                                          variant="outline"
-                                          colorScheme="teal"
-                                          icon={<FaRedoAlt size={10} />}
-                                          isLoading={bookingRetryId === id}
-                                          isDisabled={!id}
-                                          onClick={() => handleRetryBooking(id)}
-                                          aria-label="Retry dispatch"
+                                          icon={<FaEllipsisV size={11} />}
+                                          aria-label="More booking actions"
                                         />
-                                      </Tooltip>
-
-                                      {noShowAction && (
-                                        <Button
-                                          size="xs"
-                                          colorScheme={
-                                            noShowAction === "mark_paid" ? "teal" : "orange"
-                                          }
-                                          variant="solid"
-                                          onClick={() =>
-                                            handleOpenCompensation(booking, noShowAction)
-                                          }
-                                        >
-                                          {noShowAction === "mark_paid"
-                                            ? "Mark paid"
-                                            : "Review"}
-                                        </Button>
-                                      )}
+                                        <MenuList fontSize="xs" minW="190px" zIndex={15}>
+                                          <MenuItem icon={<FaEye />} onClick={() => handleOpenDrawer(id)}>
+                                            View details
+                                          </MenuItem>
+                                          <MenuItem icon={<FaBullhorn />} onClick={() => handleOpenTracker(id)}>
+                                            Track technician alerts
+                                          </MenuItem>
+                                          {canAssignDispatch && ((!isClosed && !currentTechnician) || canReactivateClosed) && (
+                                            <MenuItem
+                                              icon={<FaUserCheck />}
+                                              onClick={() => setAssignBookingTarget(booking)}
+                                            >
+                                              {canReactivateClosed
+                                                ? "Reactivate & assign technician"
+                                                : "Assign technician"}
+                                            </MenuItem>
+                                          )}
+                                          {canAssignDispatch && !isClosed && currentTechnician && (
+                                            <>
+                                              <MenuItem
+                                                icon={<FaUserClock />}
+                                                onClick={() => setReassignBookingTarget(booking)}
+                                              >
+                                                Reassign technician
+                                              </MenuItem>
+                                              <MenuItem
+                                                icon={<FaBullhorn />}
+                                                color="orange.500"
+                                                isDisabled={!id || releasingBookingId === id}
+                                                onClick={() => handleReleaseTechnician(booking)}
+                                              >
+                                                {typeMeta.key === "scheduled"
+                                                  ? "Release tech & reopen pool"
+                                                  : "Release tech & re-broadcast"}
+                                              </MenuItem>
+                                            </>
+                                          )}
+                                          {canModifyBookings &&
+                                            !isClosed &&
+                                            ["in_progress", "started", "reached"].includes(rawStatus) && (
+                                              <MenuItem
+                                                icon={<FaCheckCircle />}
+                                                color="green.600"
+                                                isDisabled={!id || completingBookingId === id}
+                                                onClick={() => handleForceComplete(booking)}
+                                              >
+                                                Mark completed
+                                              </MenuItem>
+                                            )}
+                                          {canAssignDispatch && !isClosed && (
+                                            <MenuItem
+                                              icon={<FaRedoAlt />}
+                                              isDisabled={!id || bookingRetryId === id}
+                                              onClick={() => handleRetryBooking(booking)}
+                                            >
+                                              {!currentTechnician
+                                                ? "Send to technicians again"
+                                                : "Resend technician alert"}
+                                            </MenuItem>
+                                          )}
+                                          {canModifyBookings && noShowAction && (
+                                            <MenuItem
+                                              icon={<FaMoneyBillWave />}
+                                              onClick={() => handleOpenCompensation(booking, noShowAction)}
+                                            >
+                                              {noShowAction === "mark_paid"
+                                                ? "Mark no-show paid"
+                                                : "Review no-show claim"}
+                                            </MenuItem>
+                                          )}
+                                          {canModifyBookings && !isClosed && typeMeta.key === "scheduled" && (
+                                            <MenuItem
+                                              icon={<FaCalendarAlt />}
+                                              onClick={() => setRescheduleBookingTarget(booking)}
+                                            >
+                                              Reschedule time
+                                            </MenuItem>
+                                          )}
+                                          {canModifyBookings && !isClosed && (
+                                            <>
+                                              <MenuDivider />
+                                              <MenuItem
+                                                icon={<FaBan />}
+                                                color="red.500"
+                                                onClick={() => setCancelBookingTarget(booking)}
+                                              >
+                                                Cancel booking
+                                              </MenuItem>
+                                            </>
+                                          )}
+                                          {canModifyBookings && isClosed && !booking?.isArchived && (
+                                            <>
+                                              <MenuDivider />
+                                              <MenuItem
+                                                icon={<FaArchive />}
+                                                onClick={() => setArchiveBookingTarget(booking)}
+                                              >
+                                                Archive booking
+                                              </MenuItem>
+                                            </>
+                                          )}
+                                        </MenuList>
+                                      </Menu>
                                     </HStack>
                                   </Td>
                                 </Tr>
@@ -2076,10 +2013,23 @@ export default function SchedulingOps() {
                               : null;
                           const noShowAction = noShowActionOf(booking);
                           const typeMeta = getBookingTypeMeta(booking);
-                          const bookingCompleted = isCompletedBooking(booking);
                           const slotInfo = getBookingScheduleInfo(booking);
-                          const rawLifecycle = String(booking?.status || "").trim();
-                          const lifeMeta = formatBookingLifecycleStatus(rawLifecycle);
+                          const rawStatus = String(booking?.status || "").trim().toLowerCase();
+                          const plainStatus = getBookingPlainStatus(booking);
+                          const slaState = getBookingSlaStatus(booking);
+                          const isExpired = rawStatus === "expired";
+                          const isCancelled = ["cancelled", "canceled"].includes(rawStatus);
+                          const isCompleted = rawStatus === "completed";
+                          const isClosed = plainStatus.isClosed;
+                          const paymentStatusLower = String(
+                            booking?.paymentStatus || booking?.refundStatus || ""
+                          ).toLowerCase();
+                          const canReactivateClosed =
+                            isClosed &&
+                            (isCancelled || isExpired) &&
+                            !["refunded", "refund_initiated", "partial_refund"].includes(
+                              paymentStatusLower
+                            );
 
                           return (
                             <Box
@@ -2090,11 +2040,13 @@ export default function SchedulingOps() {
                               borderColor={isDark ? "gray.700" : "gray.200"}
                               borderLeftWidth="4px"
                               borderLeftColor={
-                                currentTechnician
+                                plainStatus.isMissed
+                                  ? "red.400"
+                                  : currentTechnician
                                   ? "teal.400"
-                                  : previousTechnician
+                                  : previousTechnician && !isClosed
                                   ? "orange.400"
-                                  : bookingCompleted
+                                  : isClosed
                                   ? "gray.400"
                                   : "teal.400"
                               }
@@ -2144,37 +2096,50 @@ export default function SchedulingOps() {
                                       fontSize="2xs"
                                       fontWeight="700"
                                     >
-                                      {typeMeta.key === "scheduled" ? "📅 SCHEDULED" : "⚡ INSTANT"}
+                                      {typeMeta.key === "scheduled" ? "Scheduled" : "Instant"}
                                     </Badge>
                                   </HStack>
-                                  <Text fontSize="sm" fontWeight="800" mt={1.5} noOfLines={1}>
+                                  <Text fontSize="sm" fontWeight="800" mt={1.5}>
                                     {customerNameOf(booking, customerLookup)}
                                   </Text>
                                   <Text fontSize="xs" color="gray.500" fontFamily="mono" noOfLines={1}>
                                     {customerPhoneOf(booking, customerLookup)}
                                   </Text>
                                 </Box>
-                                <VStack align="flex-end" spacing={1}>
-                                  {renderDispatchBadge(booking)}
-                                  {rawLifecycle && (
+                                <VStack align="flex-end" spacing={0.5} maxW="170px">
+                                  <Badge
+                                    colorScheme={plainStatus.colorScheme}
+                                    variant="subtle"
+                                    fontSize="2xs"
+                                    borderRadius="full"
+                                    px={2}
+                                    py={0.5}
+                                    fontWeight="700"
+                                  >
+                                    {plainStatus.label}
+                                  </Badge>
+                                  {slaState && (
                                     <Badge
-                                      colorScheme={lifeMeta.colorScheme}
-                                      variant="outline"
+                                      colorScheme={slaState.colorScheme}
+                                      variant="solid"
                                       fontSize="3xs"
                                       borderRadius="full"
-                                      px={2}
-                                      py={0.5}
-                                      fontWeight="600"
+                                      px={1.5}
                                     >
-                                      {lifeMeta.label}
+                                      {slaState.label}
                                     </Badge>
+                                  )}
+                                  {plainStatus.nextStep && (
+                                    <Text fontSize="3xs" color="gray.500" textAlign="right">
+                                      {plainStatus.nextStep}
+                                    </Text>
                                   )}
                                 </VStack>
                               </Flex>
 
                               <Flex justify="space-between" align="center" mt={3} gap={2}>
                                 <VStack align="flex-start" spacing={0.5} minW={0}>
-                                  <Text fontSize="xs" fontWeight="700" noOfLines={1}>
+                                  <Text fontSize="xs" fontWeight="700" noOfLines={2}>
                                     {serviceNameOf(booking)}
                                   </Text>
                                   <HStack spacing={1.5} color="gray.500">
@@ -2189,7 +2154,6 @@ export default function SchedulingOps() {
                                 </Text>
                               </Flex>
 
-                              {/* Scheduled Slot Details */}
                               <Box
                                 mt={2.5}
                                 p={2}
@@ -2243,12 +2207,12 @@ export default function SchedulingOps() {
                                         <Text fontSize="xs" fontWeight="700" noOfLines={1}>
                                           {currentTechnician.name || "Technician"}
                                         </Text>
-                                        <Badge colorScheme="green" variant="solid" fontSize="3xs" px={1.5} borderRadius="full">
-                                          Assigned
-                                        </Badge>
+                                        <Text fontSize="3xs" color="green.600" fontWeight="700">
+                                          Confirmed
+                                        </Text>
                                       </Box>
                                     </HStack>
-                                  ) : previousTechnician ? (
+                                  ) : previousTechnician && !isClosed ? (
                                     <HStack spacing={2} align="center">
                                       <Avatar
                                         size="xs"
@@ -2261,17 +2225,29 @@ export default function SchedulingOps() {
                                         <Text fontSize="xs" fontWeight="700" color="gray.600" noOfLines={1}>
                                           {previousTechnician.name || "Technician"}
                                         </Text>
-                                        <Badge colorScheme="orange" variant="subtle" fontSize="3xs" px={1.5} borderRadius="full">
-                                          Released
-                                        </Badge>
+                                        <Text fontSize="3xs" color="orange.600" fontWeight="600">
+                                          Dropped out · Assign another
+                                        </Text>
                                       </Box>
                                     </HStack>
+                                  ) : isExpired ? (
+                                    <Text fontSize="2xs" color="gray.500" fontWeight="600">
+                                      Expired, no technician found
+                                    </Text>
+                                  ) : isCancelled ? (
+                                    <Text fontSize="2xs" color="gray.500" fontWeight="600">
+                                      Cancelled
+                                    </Text>
+                                  ) : isCompleted ? (
+                                    <Text fontSize="2xs" color="gray.500" fontWeight="600">
+                                      No technician recorded
+                                    </Text>
                                   ) : (
-                                    <HStack spacing={1.5}>
-                                      <Icon as={FaUserClock} boxSize={3} color="orange.400" />
-                                      <Badge colorScheme={bookingCompleted ? "gray" : "orange"} variant="subtle" fontSize="2xs" borderRadius="full">
-                                        {bookingCompleted ? "No technician recorded" : "Auto-matching"}
-                                      </Badge>
+                                    <HStack spacing={1.5} color="orange.600">
+                                      <Icon as={FaUserClock} boxSize={3} />
+                                      <Text fontSize="2xs" fontWeight="600">
+                                        Looking for a technician
+                                      </Text>
                                     </HStack>
                                   )}
                                 </HStack>
@@ -2284,28 +2260,29 @@ export default function SchedulingOps() {
                                   >
                                     Details
                                   </Button>
-                                  <Button
-                                    size="xs"
-                                    variant="ghost"
-                                    colorScheme="gray"
-                                    onClick={() => handleOpenTracker(id)}
-                                  >
-                                    Track
-                                  </Button>
-                                  <IconButton
-                                    size="xs"
-                                    variant="outline"
-                                    colorScheme="teal"
-                                    icon={<FaRedoAlt size={10} />}
-                                    isLoading={bookingRetryId === id}
-                                    isDisabled={!id}
-                                    onClick={() => handleRetryBooking(id)}
-                                    aria-label="Retry dispatch"
-                                  />
+                                  {canAssignDispatch && ((!currentTechnician && !isClosed) || canReactivateClosed) && (
+                                    <Button
+                                      size="xs"
+                                      colorScheme="teal"
+                                      onClick={() => setAssignBookingTarget(booking)}
+                                    >
+                                      Assign
+                                    </Button>
+                                  )}
+                                  {canAssignDispatch && currentTechnician && !isClosed && (
+                                    <Button
+                                      size="xs"
+                                      colorScheme={slaState ? "red" : "orange"}
+                                      variant={slaState ? "solid" : "outline"}
+                                      onClick={() => setReassignBookingTarget(booking)}
+                                    >
+                                      Reassign
+                                    </Button>
+                                  )}
                                 </HStack>
                               </Flex>
 
-                              {noShowAction && (
+                              {canModifyBookings && noShowAction && (
                                 <Button
                                   size="xs"
                                   mt={3}
@@ -2333,15 +2310,16 @@ export default function SchedulingOps() {
                         <Box mt={4}>
                           <TablePagination
                             page={bookingPage}
-                            totalPages={Math.max(
-                              1,
-                              Math.ceil(sortedBookings.length / bookingLimit)
-                            )}
-                            totalRows={sortedBookings.length}
+                            totalPages={
+                              isServerPaged
+                                ? bookingTotalPages
+                                : Math.max(1, Math.ceil(sortedBookings.length / bookingLimit))
+                            }
+                            totalRows={isServerPaged ? bookingTotal : sortedBookings.length}
                             indexOfFirst={(bookingPage - 1) * bookingLimit}
                             indexOfLast={Math.min(
                               bookingPage * bookingLimit,
-                              sortedBookings.length
+                              isServerPaged ? bookingTotal : sortedBookings.length
                             )}
                             rowsPerPage={bookingLimit}
                             onPageChange={setBookingPage}
@@ -2360,6 +2338,13 @@ export default function SchedulingOps() {
             </TabPanel>
 
             <TabPanel px={{ base: 3, md: 5 }} py={5}>
+              <NoShowCompensationTab
+                onRefreshPendingCount={handleNoShowCountChange}
+                customerLookup={customerLookup}
+              />
+            </TabPanel>
+
+            <TabPanel px={{ base: 3, md: 5 }} py={5}>
               <DispatchQueueTab
                 onInspectBooking={handleOpenDrawer}
                 stats={stats}
@@ -2369,18 +2354,29 @@ export default function SchedulingOps() {
             </TabPanel>
 
             <TabPanel px={{ base: 3, md: 5 }} py={5}>
-              <NoShowCompensationTab
-                onRefreshPendingCount={handleNoShowCountChange}
-                customerLookup={customerLookup}
-              />
-            </TabPanel>
-
-            <TabPanel px={{ base: 3, md: 5 }} py={5}>
-              <ZoneHealthTab />
-            </TabPanel>
-
-            <TabPanel px={{ base: 3, md: 5 }} py={5}>
-              <ScheduleSlotSettingsTab />
+              <VStack align="stretch" spacing={4}>
+                <Flex justify="flex-start">
+                  <SegmentedTabs
+                    size="sm"
+                    activeTab={setupSubTab}
+                    onChange={setSetupSubTab}
+                    tabs={[
+                      { id: "coverage", label: "Area coverage" },
+                      { id: "slots", label: "Time slots" },
+                      {
+                        id: "locations",
+                        label: "Tech locations",
+                        count: missingBaseCount > 0 ? missingBaseCount : undefined,
+                      },
+                    ]}
+                  />
+                </Flex>
+                {setupSubTab === "coverage" && <ZoneHealthTab />}
+                {setupSubTab === "slots" && <ScheduleSlotSettingsTab />}
+                {setupSubTab === "locations" && (
+                  <TechnicianBaseLocationTab onRefreshMissingCount={setMissingBaseCount} />
+                )}
+              </VStack>
             </TabPanel>
           </TabPanels>
         </Tabs>
@@ -2399,7 +2395,43 @@ export default function SchedulingOps() {
         customerLookup={customerLookup}
         onOpenCompensation={handleOpenCompensation}
         onOpenTracker={handleOpenTracker}
+        onRefreshParent={handleRefreshAll}
         isDark={isDark}
+      />
+
+      <EligibleTechniciansDiscoveryModal
+        isOpen={Boolean(assignBookingTarget)}
+        onClose={() => setAssignBookingTarget(null)}
+        booking={assignBookingTarget}
+        onAssignSuccess={handleRefreshAll}
+      />
+
+      <EmergencyReassignModal
+        isOpen={Boolean(reassignBookingTarget)}
+        onClose={() => setReassignBookingTarget(null)}
+        booking={reassignBookingTarget}
+        onSuccess={handleRefreshAll}
+      />
+
+      <AdminCancelBookingModal
+        isOpen={Boolean(cancelBookingTarget)}
+        onClose={() => setCancelBookingTarget(null)}
+        booking={cancelBookingTarget}
+        onSuccess={handleRefreshAll}
+      />
+
+      <AdminRescheduleBookingModal
+        isOpen={Boolean(rescheduleBookingTarget)}
+        onClose={() => setRescheduleBookingTarget(null)}
+        booking={rescheduleBookingTarget}
+        onSuccess={handleRefreshAll}
+      />
+
+      <AdminArchiveBookingModal
+        isOpen={Boolean(archiveBookingTarget)}
+        onClose={() => setArchiveBookingTarget(null)}
+        booking={archiveBookingTarget}
+        onSuccess={handleRefreshAll}
       />
 
       <BookingTrackingModal
@@ -2438,8 +2470,8 @@ export default function SchedulingOps() {
         details={
           confirmAction === "retry-all" && failedCount > 0
             ? [
-                `${failedCount} failed ${failedCount === 1 ? "job" : "jobs"} will be requeued.`,
-                "Eligible technicians will be notified again automatically.",
+                `${failedCount} undelivered ${failedCount === 1 ? "alert" : "alerts"} will be sent again.`,
+                "Eligible technicians will be notified automatically.",
               ]
             : undefined
         }

@@ -45,6 +45,7 @@ import {
 import StatusBadge from "components/common/StatusBadge";
 import PayoutStatusBadge from "./PayoutStatusBadge";
 import { formatInr } from "./FinancialBreakdown";
+import { normalizeWithdrawal } from "./withdrawalNormalize";
 
 export default function TechnicianPayoutsTable({
   withdrawals = [],
@@ -62,6 +63,7 @@ export default function TechnicianPayoutsTable({
   onRecordTransfer,
   onApprove,
   onReject,
+  onCancel,
   onViewTechnician,
   onRevertPaid,
   onFreezeTechnician,
@@ -83,15 +85,6 @@ export default function TechnicianPayoutsTable({
       isClosable: true,
     });
   };
-
-  const getGrossPaise = (item) =>
-    item?.requestedAmountPaise ??
-    item?.amountPaise ??
-    (item?.amount ? Math.round(item.amount * 100) : 0);
-
-  const getNetPaise = (item) =>
-    item?.netPayoutAmountPaise ??
-    (item?.financials?.netPayoutAmountPaise ?? getGrossPaise(item));
 
   const getTechName = (item) => {
     if (typeof item.technicianName === "string" && item.technicianName) return item.technicianName;
@@ -266,11 +259,13 @@ export default function TechnicianPayoutsTable({
             withdrawals.map((item) => {
               const id = String(item._id || item.withdrawalId || "");
               const status = String(item.status || "").toLowerCase().trim();
-              const grossPaise = getGrossPaise(item);
-              const netPaise = getNetPaise(item);
-              const commPaise = item.commissionDeductionPaise || 0;
-              const penaltyPaise = item.penaltyDeductionPaise || 0;
-              const totalDeductionsPaise = commPaise + penaltyPaise;
+              const normalizedItem = normalizeWithdrawal(item);
+              const grossPaise = normalizedItem.requestedAmountPaise;
+              const netPaise = normalizedItem.netPayoutAmountPaise;
+              const totalDeductionsPaise =
+                (normalizedItem.commissionDeductionPaise || 0) +
+                (normalizedItem.penaltyDeductionPaise || 0) +
+                (normalizedItem.otherDeductionsPaise || 0);
 
               const techName = getTechName(item);
               const techPhone = getTechPhone(item);
@@ -525,8 +520,43 @@ export default function TechnicianPayoutsTable({
                   {/* Quick Action Buttons */}
                   <Td py={3} textAlign="center">
                     <HStack spacing={1.5} justify="center">
-                      {/* Pending / Requested / Approved -> Pay & Record UTR or Reject */}
-                      {(status === "pending" || status === "requested" || status === "approved") && (
+                      {(status === "pending" || status === "requested") && (
+                        <>
+                          <Button
+                            size="sm"
+                            minH="34px"
+                            px={3.5}
+                            fontSize="xs"
+                            colorScheme="blue"
+                            bg="blue.600"
+                            _hover={{ bg: "blue.700", transform: "translateY(-1px)" }}
+                            _active={{ bg: "blue.800" }}
+                            leftIcon={<FaCheck />}
+                            fontWeight="bold"
+                            borderRadius="8px"
+                            boxShadow="0 2px 6px rgba(43, 108, 176, 0.3)"
+                            onClick={() => onApprove && onApprove(item)}
+                          >
+                            Approve
+                          </Button>
+                          <Tooltip label="Cancel & Refund Reserve" hasArrow>
+                            <IconButton
+                              size="sm"
+                              minH="34px"
+                              colorScheme="red"
+                              variant="outline"
+                              borderColor="red.200"
+                              _hover={{ bg: "red.50" }}
+                              icon={<FaTimes />}
+                              aria-label="Cancel Request"
+                              borderRadius="8px"
+                              onClick={() => onCancel && onCancel(item)}
+                            />
+                          </Tooltip>
+                        </>
+                      )}
+
+                      {status === "approved" && (
                         <>
                           <Button
                             size="sm"
@@ -543,9 +573,9 @@ export default function TechnicianPayoutsTable({
                             boxShadow="0 2px 6px rgba(0, 128, 128, 0.3)"
                             onClick={() => onRecordTransfer && onRecordTransfer(item)}
                           >
-                            Transfer & Record UTR
+                            Complete Payout
                           </Button>
-                          <Tooltip label="Reject & Refund Reserve" hasArrow>
+                          <Tooltip label="Cancel Payout & Refund Reserve" hasArrow>
                             <IconButton
                               size="sm"
                               minH="34px"
@@ -554,9 +584,9 @@ export default function TechnicianPayoutsTable({
                               borderColor="red.200"
                               _hover={{ bg: "red.50" }}
                               icon={<FaTimes />}
-                              aria-label="Reject Request"
+                              aria-label="Cancel Payout"
                               borderRadius="8px"
-                              onClick={() => onReject && onReject(item)}
+                              onClick={() => onCancel && onCancel(item)}
                             />
                           </Tooltip>
                         </>
@@ -639,13 +669,13 @@ export default function TechnicianPayoutsTable({
                               {isDualApproval ? "Approve High-Value Payout" : "Approve Request"}
                             </MenuItem>
                           )}
-                          {(status === "pending" || status === "requested") && (
+                          {(status === "pending" || status === "requested" || status === "approved") && (
                             <MenuItem
                               icon={<FaTimes color="red" />}
                               color="red.600"
-                              onClick={() => onReject && onReject(item)}
+                              onClick={() => onCancel && onCancel(item)}
                             >
-                              Reject Request
+                              {status === "approved" ? "Cancel Payout" : "Cancel Request"}
                             </MenuItem>
                           )}
                           <MenuItem

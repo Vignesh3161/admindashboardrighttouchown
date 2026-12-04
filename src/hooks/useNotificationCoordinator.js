@@ -1,19 +1,11 @@
-// src/hooks/useNotificationCoordinator.js — Phase 3: single notification
-// refresh coordinator for the whole privileged session.
+// src/hooks/useNotificationCoordinator.js — socket-only notification sync coordinator.
 //
-// Consolidates what used to be three independent mechanisms:
-// - Sidebar hook: 10s counts poll + focus + storage event + custom window event
-// - Navbar: 30s unread-count poll
-// - Navbar: on-demand inbox fetch on popover open (stays on-demand in the
-//   navbar component — NOT moved here)
-//
-// The single 10s timer preserves both existing cadences exactly: module
-// counts refresh every tick (as before), the inbox unread count every 3rd
-// tick (every ~30s, as before). No overlapping timers, one cleanup point.
-// Cross-tab sync (storage event) and the in-tab custom event are preserved
-// with identical semantics. Mount once in layouts/Admin.js (unmounts on
-// logout because the privileged layout unmounts).
-import { useEffect, useRef, useCallback } from "react";
+// Zero interval polling and zero focus/visibility REST polling.
+// Performs one initial fetch on privileged session mount, relies on Socket.IO
+// push events (`admin:unread_counts_updated`, `notification:new`,
+// `admin:inbox_updated`) for live updates, and runs a single catch-up fetch
+// only when the socket reconnects after a disconnect or across localStorage tabs.
+import { useEffect, useCallback } from "react";
 import { useAppDispatch, useAppSelector } from "store/hooks";
 import {
   fetchModuleCounts,
@@ -22,73 +14,52 @@ import {
   COUNTS_STORAGE_KEY,
 } from "store/slices/notificationsSlice";
 import { selectAuthInitialized, selectIsPrivileged } from "store/slices/authSlice";
-
-const COUNTS_TICK_MS = 30 * 1000;
-const INBOX_COUNT_EVERY_N_TICKS = 2;
+import { ADMIN_SOCKET_STATUS_EVENT } from "./useAdminSocket";
 
 export const useNotificationCoordinator = () => {
   const dispatch = useAppDispatch();
   const authInitialized = useAppSelector(selectAuthInitialized);
   const isPrivileged = useAppSelector(selectIsPrivileged);
-  const canPoll = authInitialized && isPrivileged;
-  const tickRef = useRef(0);
+  const canSync = authInitialized && isPrivileged;
 
   const refreshCounts = useCallback(() => {
-    if (!canPoll) return;
+    if (!canSync) return;
     dispatch(fetchModuleCounts());
-  }, [dispatch, canPoll]);
+  }, [dispatch, canSync]);
 
   const refreshInboxCount = useCallback(() => {
-    if (!canPoll) return;
+    if (!canSync) return;
     dispatch(fetchInboxUnreadCount());
-  }, [dispatch, canPoll]);
+  }, [dispatch, canSync]);
 
   useEffect(() => {
-    if (!canPoll) return undefined;
+    if (!canSync) return undefined;
 
-    // Immediate refresh on session start (both hooks fetched on mount).
-    tickRef.current = 0;
+    // Initial hydration on privileged session start.
     refreshCounts();
     refreshInboxCount();
 
-    const interval = setInterval(() => {
-      // Pause polling if the tab/browser is in the background
-      if (typeof document !== "undefined" && document.hidden) {
-        return;
-      }
-      tickRef.current += 1;
-      refreshCounts();
-      if (tickRef.current % INBOX_COUNT_EVERY_N_TICKS === 0) {
-        refreshInboxCount();
-      }
-    }, COUNTS_TICK_MS);
-
-    // Cross-tab sync: another tab wrote counts to localStorage.
+    // Cross-tab sync when another tab persists updated unread counts.
     const handleStorageChange = (e) => {
       if (e.key === COUNTS_STORAGE_KEY && e.newValue) {
         try {
           dispatch(syncCountsFromStorage(JSON.parse(e.newValue)));
         } catch (err) {
-          // Malformed payload — ignore, next tick refreshes from server.
+          // Malformed payload — ignore.
         }
       }
     };
 
-    // In-tab legacy event (dispatched after mark-read): refresh from server.
+    // In-tab custom event after marking module items read.
     const handleCustomEvent = () => {
       setTimeout(() => {
         refreshCounts();
       }, 0);
     };
 
-    // Window refocus & tab visibility refresh
-    const handleFocus = () => {
-      refreshCounts();
-      refreshInboxCount();
-    };
-
-    const handleVisibilityChange = () => {
-      if (typeof document !== "undefined" && !document.hidden) {
+    // One-shot catch-up sync after a dropped WebSocket reconnects.
+    const handleSocketStatus = (e) => {
+      if (e?.detail?.status === "reconnected") {
         refreshCounts();
         refreshInboxCount();
       }
@@ -96,21 +67,14 @@ export const useNotificationCoordinator = () => {
 
     window.addEventListener("storage", handleStorageChange);
     window.addEventListener("admin_unread_counts_updated", handleCustomEvent);
-    window.addEventListener("focus", handleFocus);
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", handleVisibilityChange);
-    }
+    window.addEventListener(ADMIN_SOCKET_STATUS_EVENT, handleSocketStatus);
 
     return () => {
-      clearInterval(interval);
       window.removeEventListener("storage", handleStorageChange);
       window.removeEventListener("admin_unread_counts_updated", handleCustomEvent);
-      window.removeEventListener("focus", handleFocus);
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", handleVisibilityChange);
-      }
+      window.removeEventListener(ADMIN_SOCKET_STATUS_EVENT, handleSocketStatus);
     };
-  }, [dispatch, canPoll, refreshCounts, refreshInboxCount]);
+  }, [dispatch, canSync, refreshCounts, refreshInboxCount]);
 
   return { refreshCounts, refreshInboxCount };
 };

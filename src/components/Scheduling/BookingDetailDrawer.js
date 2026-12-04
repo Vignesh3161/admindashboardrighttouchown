@@ -31,11 +31,19 @@ import {
   Td,
   Alert,
   AlertIcon,
+  Collapse,
+  Menu,
+  MenuButton,
+  MenuList,
+  MenuItem,
+  MenuDivider,
   useColorMode,
 } from "@chakra-ui/react";
 import {
   FaFileInvoiceDollar,
   FaCheck,
+  FaChevronDown,
+  FaChevronUp,
   FaCopy,
   FaBullhorn,
   FaCalendarAlt,
@@ -59,13 +67,19 @@ import {
   FaSyncAlt,
   FaExclamationTriangle,
   FaSearch,
+  FaBan,
+  FaArchive,
+  FaExchangeAlt,
 } from "react-icons/fa";
 import { useAppToast } from "components/feedback";
 import StatusBadge from "components/common/StatusBadge";
 import {
   getSchedulingBookingById,
   getBroadcastAudit,
-  retryDispatch,
+  requeueBookingOutbox,
+  rebroadcastBooking,
+  releaseBookingTechnician,
+  forceCompleteBooking,
 } from "api/scheduling";
 import {
   formatFriendlyDateTime,
@@ -73,6 +87,7 @@ import {
   formatFriendlyAddress,
   getGoogleMapsUrl,
   getFriendlyCandidateStatus,
+  getBookingSlaStatus,
   getBookingTypeMeta,
   getBroadcastSummary,
   formatFriendlyRelativeTime,
@@ -84,8 +99,16 @@ import {
   getBookingAmount,
   getAssignmentReleaseLabel,
   getExpiredBookingDescription,
+  getNoShowClaimInfo,
   normalizeBroadcastAudit,
 } from "./schedulingFormatters";
+import EligibleTechniciansDiscoveryModal from "./EligibleTechniciansDiscoveryModal";
+import EmergencyReassignModal from "./EmergencyReassignModal";
+import {
+  AdminCancelBookingModal,
+  AdminRescheduleBookingModal,
+  AdminArchiveBookingModal,
+} from "./AdminBookingActionsModals";
 
 const STATUS_META = {
   pending: {
@@ -196,6 +219,7 @@ const SectionCard = ({
   title,
   subtitle,
   right,
+  collapsed = false,
   children,
 }) => (
   <Box
@@ -206,7 +230,7 @@ const SectionCard = ({
     borderColor={dark ? "gray.700" : "gray.200"}
     h="full"
   >
-    <Flex justify="space-between" align="flex-start" gap={3} mb={4}>
+    <Flex justify="space-between" align="flex-start" gap={3} mb={collapsed ? 0 : 4}>
       <HStack spacing={3} align="flex-start" minW={0}>
         <Flex
           w="34px"
@@ -509,6 +533,7 @@ export default function BookingDetailDrawer({
   customerLookup = null,
   onOpenCompensation,
   onOpenTracker,
+  onRefreshParent,
   isDark,
 }) {
   const toast = useAppToast();
@@ -522,6 +547,16 @@ export default function BookingDetailDrawer({
   const [auditError, setAuditError] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
   const [retrying, setRetrying] = useState(false);
+  const [rebroadcasting, setRebroadcasting] = useState(false);
+  const [releasingTech, setReleasingTech] = useState(false);
+  const [completingJob, setCompletingJob] = useState(false);
+  const [showBroadcastAudit, setShowBroadcastAudit] = useState(false);
+  const [showTimeline, setShowTimeline] = useState(false);
+  const [isAssignOpen, setIsAssignOpen] = useState(false);
+  const [isReassignOpen, setIsReassignOpen] = useState(false);
+  const [isCancelOpen, setIsCancelOpen] = useState(false);
+  const [isRescheduleOpen, setIsRescheduleOpen] = useState(false);
+  const [isArchiveOpen, setIsArchiveOpen] = useState(false);
   const requestRef = useRef(0);
 
   useEffect(() => {
@@ -599,8 +634,12 @@ export default function BookingDetailDrawer({
       setAuditError("");
       setLoading(false);
       setRefreshing(false);
+      setShowBroadcastAudit(false);
+      setShowTimeline(false);
       return;
     }
+    setShowBroadcastAudit(false);
+    setShowTimeline(false);
     loadDetails(bookingId);
   }, [isOpen, bookingId, loadDetails]);
 
@@ -613,40 +652,103 @@ export default function BookingDetailDrawer({
 
   if (!isOpen) return null;
 
-  const handleRetryJob = async () => {
+  const handleActionComplete = () => {
+    loadDetails(bookingId, { refresh: true });
+    if (onRefreshParent) onRefreshParent();
+  };
+
+  const handleRequeueOutbox = async () => {
     if (!bookingId) return;
     setRetrying(true);
-    const { error: retryError, status } = await retryDispatch(bookingId);
+    const { data, error: retryError, status } = await requeueBookingOutbox(bookingId);
     setRetrying(false);
 
     if (retryError) {
       if (status === 409) {
         toast({
           title: "Already active",
-          description:
-            "This job is already queued or active in the dispatch outbox.",
+          description: "Deliveries for this booking are already queued.",
           status: "info",
           duration: 3000,
           isClosable: true,
         });
         return;
       }
-      toast.error(retryError, {
-        title: "Retry failed",
-        duration: 3000,
-        isClosable: true,
-      });
+      toast.error(retryError, { title: "Requeue failed", duration: 3000, isClosable: true });
       return;
     }
 
     toast({
-      title: "Dispatch requeued",
-      description: "The job was re-added to the active dispatch queue.",
+      title: "Alerts Resent",
+      description: data?.message || "Delivery alerts were queued to send to technicians again.",
       status: "success",
-      duration: 2500,
+      duration: 2800,
       isClosable: true,
     });
-    loadDetails(bookingId, { refresh: true });
+    handleActionComplete();
+  };
+
+  const handleRebroadcast = async () => {
+    if (!bookingId) return;
+    setRebroadcasting(true);
+    const { data, error: rbError } = await rebroadcastBooking(bookingId);
+    setRebroadcasting(false);
+
+    if (rbError) {
+      toast.error(rbError, { title: "Rebroadcast failed", duration: 3000, isClosable: true });
+      return;
+    }
+
+    toast({
+      title: "Booking Rebroadcasted",
+      description: data?.message || "A fresh wave of notifications has been sent to nearby technicians.",
+      status: "success",
+      duration: 2800,
+      isClosable: true,
+    });
+    handleActionComplete();
+  };
+
+  const handleReleaseTechnician = async () => {
+    if (!bookingId) return;
+    setReleasingTech(true);
+    const { error: relErr } = await releaseBookingTechnician(bookingId, {
+      reason: "Admin released stuck technician from booking details",
+    });
+    setReleasingTech(false);
+    if (relErr) {
+      toast.error(relErr, { title: "Release failed" });
+      return;
+    }
+    toast({
+      title: "Technician released",
+      description: "Previous technician was unassigned cleanly and dispatch reopened.",
+      status: "success",
+      duration: 2800,
+      isClosable: true,
+    });
+    handleActionComplete();
+  };
+
+  const handleForceCompleteJob = async () => {
+    if (!bookingId) return;
+    setCompletingJob(true);
+    const { error: compErr } = await forceCompleteBooking(bookingId, {
+      reason: "Admin marked stalled/overtime booking completed",
+    });
+    setCompletingJob(false);
+    if (compErr) {
+      toast.error(compErr, { title: "Completion failed" });
+      return;
+    }
+    toast({
+      title: "Booking marked completed",
+      description: "Status set to completed and technician slot released.",
+      status: "success",
+      duration: 2800,
+      isClosable: true,
+    });
+    handleActionComplete();
   };
 
   const baseStatusMeta = getStatusMeta(booking?.status);
@@ -654,17 +756,40 @@ export default function BookingDetailDrawer({
     baseStatusMeta.key === "expired"
       ? { ...baseStatusMeta, description: getExpiredBookingDescription(booking) }
       : baseStatusMeta;
+  const slaState = getBookingSlaStatus(booking);
   const currentStep = getCurrentStep(statusMeta, booking);
-  const isTerminal = ["cancelled", "expired"].includes(statusMeta.key);
-  const canRetry = Boolean(booking) && !["completed", "cancelled"].includes(statusMeta.key);
-  const noShow = booking?.customerNoShow || booking?.noShow;
-  const hasNoShow = Boolean(
-    noShow &&
-      (noShow.status ||
-        noShow.compensationStatus ||
-        noShow.amount ||
-        noShow.compensationPaise)
-  );
+  const isTerminal = ["cancelled", "expired", "completed"].includes(statusMeta.key);
+  const isAssignedTech = Boolean(booking?.technicianId);
+  const isScheduledBooking =
+    String(booking?.bookingType || "").toLowerCase() === "schedule" ||
+    Boolean(booking?.scheduledAt);
+  const paymentStatusLower = String(
+    booking?.paymentStatus || booking?.refundStatus || ""
+  ).toLowerCase();
+  const canReactivateClosed =
+    isTerminal &&
+    ["cancelled", "expired"].includes(statusMeta.key) &&
+    !["refunded", "refund_initiated", "partial_refund"].includes(paymentStatusLower);
+  const canAssign = Boolean(booking) && ((!isTerminal && !isAssignedTech) || canReactivateClosed);
+  const canReassign = Boolean(booking) && !isTerminal && isAssignedTech;
+  const canReleaseTech = Boolean(booking) && !isTerminal && isAssignedTech;
+  const canForceComplete =
+    Boolean(booking) &&
+    !isTerminal &&
+    isAssignedTech &&
+    ["in_progress", "started", "reached"].includes(statusMeta.key);
+  const canRebroadcast = Boolean(booking) && !isTerminal && !isAssignedTech;
+  const canRetryOutbox = Boolean(booking) && !isTerminal;
+  const canReschedule =
+    Boolean(booking) &&
+    isScheduledBooking &&
+    !isTerminal &&
+    !["on_the_way", "reached", "in_progress"].includes(statusMeta.key);
+  const canCancel = Boolean(booking) && !isTerminal;
+  const canArchive = Boolean(booking) && isTerminal && !booking?.isArchived;
+  const noShowClaim = getNoShowClaimInfo(booking);
+  const noShow = booking?.customerNoShow || booking?.noShow || (noShowClaim.hasClaim ? noShowClaim : null);
+  const hasNoShow = noShowClaim.hasClaim;
   const bookingTypeMeta = getBookingTypeMeta(booking);
   const broadcastSummary = getBroadcastSummary(broadcast);
   const broadcastCandidates =
@@ -975,6 +1100,98 @@ export default function BookingDetailDrawer({
             </Center>
           ) : (
             <VStack spacing={5} align="stretch">
+              {/* Plain-English Next Action / SLA Intervention Banner */}
+              {(slaState ||
+                canAssign ||
+                booking?.scheduledPool?.overdueAt ||
+                booking?.scheduledPool?.adminReviewStatus === "open") && (
+                <Alert
+                  status={
+                    slaState?.severity === "critical" || booking?.scheduledPool?.overdueAt
+                      ? "error"
+                      : "warning"
+                  }
+                  borderRadius="14px"
+                  fontSize="xs"
+                >
+                  <AlertIcon />
+                  <Flex
+                    w="full"
+                    direction={{ base: "column", sm: "row" }}
+                    justify="space-between"
+                    align={{ base: "flex-start", sm: "center" }}
+                    gap={2}
+                  >
+                    <Box>
+                      <HStack spacing={2} flexWrap="wrap">
+                        <Text fontWeight="800">
+                          {slaState
+                            ? slaState.label
+                            : canReactivateClosed
+                            ? "Closed booking eligible for reactivation"
+                            : booking?.scheduledPool?.overdueAt
+                            ? "Appointment window passed with no technician assigned"
+                            : canAssign
+                            ? "Waiting for a technician"
+                            : "Urgent admin review requested"}
+                        </Text>
+                      </HStack>
+                      <Text color="gray.600" mt={0.5}>
+                        {slaState?.detail
+                          ? slaState.detail
+                          : canReactivateClosed
+                          ? "Assign an eligible technician to reactivate this unrefunded booking."
+                          : booking?.scheduledPool?.overdueAt
+                          ? "Assign an available technician right away, reschedule to a later time slot, or cancel with a reason."
+                          : "Use Assign Technician to pick an eligible technician, or Resend Alerts to notify nearby techs."}
+                      </Text>
+                    </Box>
+                    <HStack spacing={2} flexShrink={0} flexWrap="wrap">
+                      {canAssign && (
+                        <Button
+                          size="xs"
+                          colorScheme="teal"
+                          onClick={() => setIsAssignOpen(true)}
+                        >
+                          {canReactivateClosed ? "Reactivate & Assign" : "Assign Tech Now"}
+                        </Button>
+                      )}
+                      {canReassign && (
+                        <Button
+                          size="xs"
+                          colorScheme={slaState ? "red" : "orange"}
+                          onClick={() => setIsReassignOpen(true)}
+                        >
+                          Reassign Tech
+                        </Button>
+                      )}
+                      {canReleaseTech && slaState && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          colorScheme="orange"
+                          isLoading={releasingTech}
+                          onClick={handleReleaseTechnician}
+                        >
+                          Release Tech
+                        </Button>
+                      )}
+                      {canForceComplete && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          colorScheme="green"
+                          isLoading={completingJob}
+                          onClick={handleForceCompleteJob}
+                        >
+                          Complete Job
+                        </Button>
+                      )}
+                    </HStack>
+                  </Flex>
+                </Alert>
+              )}
+
               {hasNoShow && (
                 <Box
                   p={4}
@@ -1480,6 +1697,8 @@ export default function BookingDetailDrawer({
                 icon={FaBullhorn}
                 colorScheme="brand"
                 title="Broadcast & assignment audit"
+                subtitle={`${candidateRows.length} technician response${candidateRows.length === 1 ? "" : "s"}`}
+                collapsed={!showBroadcastAudit}
                 right={
                   <HStack spacing={2} flexWrap="wrap" justify="flex-end">
                     {broadcast && (
@@ -1508,10 +1727,21 @@ export default function BookingDetailDrawer({
                         Track responses
                       </Button>
                     )}
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      rightIcon={
+                        <Icon as={showBroadcastAudit ? FaChevronUp : FaChevronDown} boxSize={2.5} />
+                      }
+                      onClick={() => setShowBroadcastAudit((prev) => !prev)}
+                    >
+                      {showBroadcastAudit ? "Hide" : `Show (${candidateRows.length})`}
+                    </Button>
                   </HStack>
                 }
               >
-                {auditError && (
+                <Collapse in={showBroadcastAudit} animateOpacity unmountOnExit>
+                  {auditError && (
                   <Alert status="warning" borderRadius="12px" fontSize="xs" mb={4}>
                     <AlertIcon />
                     Could not load broadcast audit data: {auditError}
@@ -1797,7 +2027,76 @@ export default function BookingDetailDrawer({
                     )}
                   </VStack>
                 )}
+                </Collapse>
               </SectionCard>
+
+              {/* Unified Chronological Timeline */}
+              {Array.isArray(broadcast?.timeline) && broadcast.timeline.length > 0 && (
+                <SectionCard
+                  dark={dark}
+                  icon={FaClock}
+                  colorScheme="teal"
+                  title="Activity timeline"
+                  subtitle={`${broadcast.timeline.length} dispatch & status event${broadcast.timeline.length === 1 ? "" : "s"}`}
+                  collapsed={!showTimeline}
+                  right={
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      rightIcon={
+                        <Icon as={showTimeline ? FaChevronUp : FaChevronDown} boxSize={2.5} />
+                      }
+                      onClick={() => setShowTimeline((prev) => !prev)}
+                    >
+                      {showTimeline ? "Hide" : `Show (${broadcast.timeline.length})`}
+                    </Button>
+                  }
+                >
+                  <Collapse in={showTimeline} animateOpacity unmountOnExit>
+                    <VStack spacing={2.5} align="stretch">
+                    {broadcast.timeline.map((evt, idx) => (
+                      <Flex
+                        key={evt.id || idx}
+                        p={2.5}
+                        borderRadius="10px"
+                        bg={dark ? "gray.750" : "gray.50"}
+                        border="1px solid"
+                        borderColor={dark ? "gray.700" : "gray.200"}
+                        justify="space-between"
+                        align="flex-start"
+                        gap={3}
+                      >
+                        <Box minW={0}>
+                          <HStack spacing={2} mb={0.5} flexWrap="wrap">
+                            <Badge colorScheme="teal" variant="subtle" fontSize="3xs" textTransform="uppercase">
+                              {evt.category || "event"}
+                            </Badge>
+                            <Text fontSize="xs" fontWeight="700">
+                              {evt.title}
+                            </Text>
+                          </HStack>
+                          {evt.detail && (
+                            <Text fontSize="2xs" color="gray.500">
+                              {evt.detail}
+                            </Text>
+                          )}
+                        </Box>
+                        <VStack align="flex-end" spacing={0} flexShrink={0}>
+                          <Text fontSize="3xs" fontWeight="600" color="gray.500">
+                            {evt.timestamp ? formatFriendlyDateTime(evt.timestamp) : "—"}
+                          </Text>
+                          {evt.actor && (
+                            <Text fontSize="3xs" color="gray.400">
+                              by {evt.actor}
+                            </Text>
+                          )}
+                        </VStack>
+                      </Flex>
+                    ))}
+                  </VStack>
+                  </Collapse>
+                </SectionCard>
+              )}
             </VStack>
           )}
         </DrawerBody>
@@ -1809,44 +2108,160 @@ export default function BookingDetailDrawer({
           py={3}
           px={6}
         >
-          <Flex
-            w="full"
-            gap={2}
-            direction={{ base: "column-reverse", sm: "row" }}
-            justify="flex-end"
-          >
-            <Button variant="ghost" onClick={onClose}>
+          <Flex w="full" gap={2} justify="space-between" align="center" flexWrap="wrap">
+            <Button variant="ghost" size="sm" onClick={onClose}>
               Close
             </Button>
-            {canRetry ? (
-              <Tooltip
-                label="Requeue this booking for dispatch"
-                hasArrow
-                shouldWrapChildren
-              >
+
+            <HStack spacing={2}>
+              {(canReleaseTech ||
+                canForceComplete ||
+                canReschedule ||
+                canRetryOutbox ||
+                canRebroadcast ||
+                canCancel ||
+                canArchive) && (
+                <Menu placement="top-end" isLazy>
+                  <MenuButton
+                    as={Button}
+                    size="sm"
+                    variant="outline"
+                    rightIcon={<Icon as={FaChevronDown} boxSize={2.5} />}
+                  >
+                    Actions
+                  </MenuButton>
+                  <MenuList fontSize="xs" shadow="lg" zIndex={30}>
+                    {canReleaseTech && (
+                      <MenuItem
+                        icon={<Icon as={FaUserTimes} />}
+                        color="orange.500"
+                        isDisabled={releasingTech}
+                        onClick={handleReleaseTechnician}
+                      >
+                        {isScheduledBooking
+                          ? "Release tech & reopen pool"
+                          : "Release tech & re-broadcast"}
+                      </MenuItem>
+                    )}
+                    {canForceComplete && (
+                      <MenuItem
+                        icon={<Icon as={FaCheckCircle} />}
+                        color="green.600"
+                        isDisabled={completingJob}
+                        onClick={handleForceCompleteJob}
+                      >
+                        Mark booking completed
+                      </MenuItem>
+                    )}
+                    {canReschedule && (
+                      <MenuItem
+                        icon={<Icon as={FaCalendarAlt} />}
+                        onClick={() => setIsRescheduleOpen(true)}
+                      >
+                        Reschedule slot
+                      </MenuItem>
+                    )}
+                    {canRetryOutbox && (
+                      <MenuItem
+                        icon={<Icon as={FaRedoAlt} />}
+                        isDisabled={retrying}
+                        onClick={handleRequeueOutbox}
+                      >
+                        Resend technician alerts
+                      </MenuItem>
+                    )}
+                    {canRebroadcast && (
+                      <MenuItem
+                        icon={<Icon as={FaBullhorn} />}
+                        isDisabled={rebroadcasting}
+                        onClick={handleRebroadcast}
+                      >
+                        Rebroadcast to nearby techs
+                      </MenuItem>
+                    )}
+                    {(canCancel || canArchive) && <MenuDivider />}
+                    {canCancel && (
+                      <MenuItem
+                        icon={<Icon as={FaBan} />}
+                        color="red.500"
+                        onClick={() => setIsCancelOpen(true)}
+                      >
+                        Cancel booking
+                      </MenuItem>
+                    )}
+                    {canArchive && (
+                      <MenuItem
+                        icon={<Icon as={FaArchive} />}
+                        color="purple.500"
+                        onClick={() => setIsArchiveOpen(true)}
+                      >
+                        Archive booking
+                      </MenuItem>
+                    )}
+                  </MenuList>
+                </Menu>
+              )}
+
+              {canReassign && (
                 <Button
-                  colorScheme="brand"
-                  leftIcon={<Icon as={FaRedoAlt} boxSize={3} />}
-                  isLoading={retrying}
-                  onClick={handleRetryJob}
-                  minW={{ base: "100%", sm: "190px" }}
+                  size="sm"
+                  colorScheme={slaState ? "red" : "orange"}
+                  leftIcon={<Icon as={FaExchangeAlt} boxSize={3} />}
+                  onClick={() => setIsReassignOpen(true)}
                 >
-                  Retry dispatch
+                  Reassign Technician
                 </Button>
-              </Tooltip>
-            ) : (
-              <Button
-                colorScheme="brand"
-                variant="outline"
-                onClick={onClose}
-                minW={{ base: "100%", sm: "150px" }}
-              >
-                Close inspector
-              </Button>
-            )}
+              )}
+
+              {canAssign && (
+                <Button
+                  size="sm"
+                  colorScheme="teal"
+                  leftIcon={<Icon as={FaUserCheck} boxSize={3} />}
+                  onClick={() => setIsAssignOpen(true)}
+                >
+                  {canReactivateClosed ? "Reactivate & Assign" : "Assign Technician"}
+                </Button>
+              )}
+            </HStack>
           </Flex>
         </DrawerFooter>
       </DrawerContent>
+
+      <EligibleTechniciansDiscoveryModal
+        isOpen={isAssignOpen}
+        onClose={() => setIsAssignOpen(false)}
+        booking={booking}
+        onAssignSuccess={handleActionComplete}
+      />
+
+      <EmergencyReassignModal
+        isOpen={isReassignOpen}
+        onClose={() => setIsReassignOpen(false)}
+        booking={booking}
+        onSuccess={handleActionComplete}
+      />
+
+      <AdminCancelBookingModal
+        isOpen={isCancelOpen}
+        onClose={() => setIsCancelOpen(false)}
+        booking={booking}
+        onSuccess={handleActionComplete}
+      />
+
+      <AdminRescheduleBookingModal
+        isOpen={isRescheduleOpen}
+        onClose={() => setIsRescheduleOpen(false)}
+        booking={booking}
+        onSuccess={handleActionComplete}
+      />
+
+      <AdminArchiveBookingModal
+        isOpen={isArchiveOpen}
+        onClose={() => setIsArchiveOpen(false)}
+        booking={booking}
+        onSuccess={handleActionComplete}
+      />
     </Drawer>
   );
 }

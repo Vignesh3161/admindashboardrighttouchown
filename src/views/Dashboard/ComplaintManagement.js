@@ -102,6 +102,8 @@ import {
   retryRefund,
 } from "api/refundsComplaints";
 import { useAppSelector } from "store/hooks";
+import { ADMIN_COMPLAINT_EVENT, ADMIN_FINANCE_EVENT } from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 
 const formatINR = (val) => {
   const num = parseFloat(val || 0);
@@ -129,13 +131,32 @@ const formatDate = (val) => {
   }
 };
 
+const apiData = (res) => {
+  if (res?.error) {
+    const error = new Error(res.error);
+    error.errorInfo = res.errorInfo;
+    throw error;
+  }
+  return res?.data;
+};
+
 export default function ComplaintManagement() {
   const { colorMode } = useColorMode();
   const isDark = colorMode === "dark";
   const toast = useAppToast();
 
   const user = useAppSelector((s) => s.auth?.user);
-  const isOwner = user?.role === "owner" || user?.role === "Owner";
+  const roleFromStore = useAppSelector((s) => s.auth?.role);
+  const rawRole = String(user?.role || roleFromStore || "").toLowerCase();
+  const isOwner = rawRole === "owner";
+  const hasPerm = (actionKey) => {
+    if (isOwner) return true;
+    if (rawRole !== "admin") return false;
+    const mod = user?.adminPermissions?.complaints;
+    return Boolean(mod?.enabled && Array.isArray(mod.actions) && mod.actions.includes(actionKey));
+  };
+  const canManageComplaints = hasPerm("manage_complaints");
+  const canAdjudicatePenalties = hasPerm("adjudicate_penalties");
 
   const [activeTab, setActiveTab] = useState(0);
   const [complaints, setComplaints] = useState([]);
@@ -145,9 +166,17 @@ export default function ComplaintManagement() {
   const [isLoading, setIsLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(15);
+  const [pagination, setPagination] = useState({
+    page: 1,
+    limit: 15,
+    total: 0,
+    totalPages: 1,
+  });
+  const [tabSummary, setTabSummary] = useState(null);
   const [copiedKey, setCopiedKey] = useState("");
 
   // Drawer detail state
@@ -192,23 +221,77 @@ export default function ComplaintManagement() {
     });
   };
 
+  const activeTabFilter = useMemo(() => {
+    switch (activeTab) {
+      case 1:
+        return { bookingType: "service" };
+      case 2:
+        return { bookingType: "product" };
+      case 3:
+        return { faultParty: "technician" };
+      case 4:
+        return { faultParty: "customer" };
+      case 6:
+        return { penaltyOnly: true };
+      default:
+        return {};
+    }
+  }, [activeTab]);
+
   // Fetch Complaints
   const fetchComplaintsData = useCallback(async (quiet = false) => {
     try {
       if (!quiet) setIsLoading(true);
       setComplaintsError(null);
-      const res = await listComplaints({
+      const baseParams = {
         status: statusFilter === "all" ? "all" : statusFilter,
-        search: searchTerm || undefined,
-      });
-      if (res?.data?.reports) {
-        setComplaints(res.data.reports);
-      } else if (Array.isArray(res?.data?.complaints)) {
-        setComplaints(res.data.complaints);
-      } else if (Array.isArray(res?.data)) {
-        setComplaints(res.data);
+        search: debouncedSearch || undefined,
+      };
+      const requests = [];
+
+      if (activeTab !== 5) {
+        requests.push(
+          listComplaints({
+            ...baseParams,
+            ...activeTabFilter,
+            page: currentPage,
+            limit: itemsPerPage,
+          })
+        );
+      }
+      if (activeTab !== 0) {
+        requests.push(
+          listComplaints({ ...baseParams, page: 1, limit: 1 })
+        );
+      }
+
+      const responses = await Promise.all(requests);
+      let listIndex = 0;
+
+      if (activeTab !== 5) {
+        const data = apiData(responses[listIndex++]) || {};
+        const result = data.result || {};
+        const reports = Array.isArray(result.reports)
+          ? result.reports
+          : Array.isArray(data.reports)
+          ? data.reports
+          : [];
+        setComplaints(reports);
+        const meta = data.pagination || result.pagination || {};
+        setPagination({
+          page: meta.page || currentPage,
+          limit: meta.limit || itemsPerPage,
+          total: meta.total ?? reports.length,
+          totalPages: meta.totalPages || 1,
+        });
+      }
+
+      if (activeTab !== 0) {
+        const overview = apiData(responses[listIndex]) || {};
+        setTabSummary(overview.result?.summary || null);
       } else {
-        setComplaints([]);
+        const data = apiData(responses[0]) || {};
+        setTabSummary(data.result?.summary || null);
       }
     } catch (err) {
       console.error("Failed to fetch complaints:", err);
@@ -217,20 +300,28 @@ export default function ComplaintManagement() {
     } finally {
       if (!quiet) setIsLoading(false);
     }
-  }, [statusFilter, searchTerm, toast]);
+  }, [
+    activeTab,
+    activeTabFilter,
+    currentPage,
+    debouncedSearch,
+    itemsPerPage,
+    statusFilter,
+    toast,
+  ]);
 
   // Fetch Refunds
   const fetchRefundsData = useCallback(async (quiet = false) => {
     try {
       if (!quiet) setIsLoading(true);
       setRefundsError(null);
-      const res = await listRefunds({
-        status: statusFilter === "all" ? "all" : statusFilter,
-      });
+      const res = await listRefunds();
+      const data = apiData(res) || {};
       const list =
-        res?.data?.refunds ||
-        res?.data?.items ||
-        (Array.isArray(res?.data) ? res.data : []);
+        data.result?.refunds ||
+        data.refunds ||
+        data.items ||
+        (Array.isArray(data.result) ? data.result : []);
       setRefunds(list);
     } catch (err) {
       console.error("Failed to fetch refunds:", err);
@@ -239,7 +330,7 @@ export default function ComplaintManagement() {
     } finally {
       if (!quiet) setIsLoading(false);
     }
-  }, [statusFilter, toast]);
+  }, [toast]);
 
   const loadAllData = useCallback(async (quiet = false) => {
     await Promise.all([fetchComplaintsData(quiet), fetchRefundsData(quiet)]);
@@ -248,6 +339,23 @@ export default function ComplaintManagement() {
   useEffect(() => {
     loadAllData();
   }, [loadAllData]);
+
+  useEffect(() => {
+    if (searchTerm === debouncedSearch) return undefined;
+    const timeout = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+      setCurrentPage(1);
+    }, 350);
+    return () => clearTimeout(timeout);
+  }, [searchTerm, debouncedSearch]);
+
+  useAdminLiveSync(
+    [ADMIN_COMPLAINT_EVENT, ADMIN_FINANCE_EVENT],
+    () => {
+      loadAllData(true);
+    },
+    { debounceMs: 450 }
+  );
 
   const handleManualRefresh = async () => {
     try {
@@ -265,80 +373,31 @@ export default function ComplaintManagement() {
     }
   };
 
-  // Multi-Entity Categorization
-  const allComplaintsList = complaints;
-
-  const serviceComplaints = useMemo(() => {
-    return complaints.filter((c) => {
-      const cat = (c.category || c.reason || "").toLowerCase();
-      const isProd = c.bookingType === "product" || c.productId || cat.includes("product");
-      if (isProd) return false;
-      return (
-        cat.includes("service") ||
-        cat.includes("quality") ||
-        cat.includes("damage") ||
-        cat.includes("incomplete") ||
-        c.serviceId ||
-        c.bookingType === "service" ||
-        (!cat.includes("technician_misconduct") && !cat.includes("cancel"))
-      );
-    });
-  }, [complaints]);
-
-  const productComplaints = useMemo(() => {
-    return complaints.filter((c) => {
-      const cat = (c.category || c.reason || "").toLowerCase();
-      return (
-        c.bookingType === "product" ||
-        c.productId ||
-        cat.includes("product") ||
-        cat.includes("defect") ||
-        cat.includes("damaged_delivery")
-      );
-    });
-  }, [complaints]);
-
-  const technicianComplaints = useMemo(() => {
-    return complaints.filter((c) => {
-      const cat = (c.category || c.reason || "").toLowerCase();
-      return (
-        cat.includes("technician") ||
-        cat.includes("misconduct") ||
-        cat.includes("no_show") ||
-        cat.includes("unprofessional") ||
-        c.faultParty === "technician"
-      );
-    });
-  }, [complaints]);
-
-  const customerDisputes = useMemo(() => {
-    return complaints.filter((c) => {
-      const cat = (c.category || c.reason || "").toLowerCase();
-      return (
-        cat.includes("customer") ||
-        cat.includes("cancel") ||
-        cat.includes("post_completion") ||
-        cat.includes("payment") ||
-        c.faultParty === "customer"
-      );
-    });
-  }, [complaints]);
-
-  const penaltyAppeals = useMemo(() => {
-    return complaints.filter(
-      (c) => c.penaltyStatus && c.penaltyStatus !== "none"
-    );
-  }, [complaints]);
+  const tabCounts = useMemo(() => {
+    const byBookingType = tabSummary?.byBookingType || {};
+    const byFaultParty = tabSummary?.byFaultParty || {};
+    const total = tabSummary?.total ?? complaints.length;
+    return {
+      all: total,
+      services: Math.max(0, total - (byBookingType.product || 0)),
+      products: byBookingType.product || 0,
+      technicians: byFaultParty.technician || 0,
+      customers: byFaultParty.customer || 0,
+      penalties: tabSummary?.penaltyCount || 0,
+    };
+  }, [complaints.length, tabSummary]);
 
   // Overall Statistics
   const stats = useMemo(() => {
-    const total = complaints.length;
-    const underReview = complaints.filter(
-      (c) => c.status === "open" || c.status === "under_review"
-    ).length;
-    const resolved = complaints.filter((c) =>
-      (c.status || "").toLowerCase().includes("resolved")
-    ).length;
+    const byStatus = tabSummary?.byStatus || {};
+    const total = tabSummary?.total ?? complaints.length;
+    const underReview =
+      (byStatus.open || 0) + (byStatus.under_review || 0);
+    const resolved = Object.entries(byStatus).reduce(
+      (sum, [status, count]) =>
+        status.startsWith("resolved") ? sum + (count || 0) : sum,
+      0
+    );
     const pendingRefunds = refunds.filter(
       (r) => (r.status || "").toLowerCase() === "pending"
     ).length;
@@ -349,7 +408,7 @@ export default function ComplaintManagement() {
       resolved,
       pendingRefunds,
     };
-  }, [complaints, refunds]);
+  }, [complaints.length, refunds, tabSummary]);
 
   // Drawer Dossier Opener
   const openComplaintDrawer = async (item) => {
@@ -362,24 +421,21 @@ export default function ComplaintManagement() {
       setPenaltyAmount("");
       setPenaltyReason("");
 
-      const res = await getComplaintDetail(item._id);
-      if (res?.data?.report) {
+      const data = apiData(await getComplaintDetail(item._id)) || {};
+      const result = data.result || {};
+      const report = result.report || data.report || result.complaint || data.complaint;
+      if (report) {
         setSelectedComplaint({
-          ...res.data.report,
-          booking: res.data.booking,
-          reserveHolds: res.data.reserveHolds,
-        });
-      } else if (res?.data?.complaint) {
-        setSelectedComplaint({
-          ...res.data.complaint,
-          booking: res.data.booking,
-          reserveHolds: res.data.reserveHolds,
+          ...report,
+          booking: result.booking || data.booking,
+          reserveHolds: result.reserveHolds || data.reserveHolds,
         });
       } else {
         setSelectedComplaint(item);
       }
     } catch (err) {
       setSelectedComplaint(item);
+      toast.error(err, { title: "Failed to load complaint details" });
     } finally {
       setIsLoadingDetail(false);
     }
@@ -398,10 +454,12 @@ export default function ComplaintManagement() {
     try {
       setIsSubmitting(true);
       const amountPaise = Math.round(Number(reversalAmount) * 100);
-      await recommendPenaltyReversal(selectedComplaint._id, {
-        amountPaise,
-        note: reversalNote,
-      });
+      apiData(
+        await recommendPenaltyReversal(selectedComplaint._id, {
+          amountPaise,
+          note: reversalNote,
+        })
+      );
       toast.success("Penalty reversal recommended to Owner for approval");
       setIsDrawerOpen(false);
       loadAllData(true);
@@ -412,10 +470,10 @@ export default function ComplaintManagement() {
     }
   };
 
-  // Owner Approve Reversal
+  // Approve Reversal (Owner or Admin with adjudicate_penalties)
   const handleApproveReversal = async () => {
-    if (!isOwner) {
-      toast.error("Owner role required to execute financial reversal");
+    if (!canAdjudicatePenalties) {
+      toast.error("Penalty adjudication permission required to execute financial reversal");
       return;
     }
     try {
@@ -423,10 +481,12 @@ export default function ComplaintManagement() {
       const amountPaise =
         selectedComplaint.recommendedReversalPaise ||
         Math.round(Number(reversalAmount || 100) * 100);
-      await approvePenaltyReversal(selectedComplaint._id, {
-        amountPaise,
-        note: reversalNote || "Owner approved penalty reversal",
-      });
+      apiData(
+        await approvePenaltyReversal(selectedComplaint._id, {
+          amountPaise,
+          note: reversalNote || "Owner approved penalty reversal",
+        })
+      );
       toast.success("Penalty reversed and technician wallet credited successfully!");
       setIsDrawerOpen(false);
       loadAllData(true);
@@ -437,17 +497,19 @@ export default function ComplaintManagement() {
     }
   };
 
-  // Owner Reject Reversal
+  // Reject Reversal (Owner or Admin with adjudicate_penalties)
   const handleRejectReversal = async () => {
-    if (!isOwner) {
-      toast.error("Owner role required to reject reversal appeal");
+    if (!canAdjudicatePenalties) {
+      toast.error("Penalty adjudication permission required to reject reversal appeal");
       return;
     }
     try {
       setIsSubmitting(true);
-      await rejectPenaltyReversal(selectedComplaint._id, {
-        reason: reversalNote || "Owner rejected penalty reversal appeal",
-      });
+      apiData(
+        await rejectPenaltyReversal(selectedComplaint._id, {
+          reason: reversalNote || "Owner rejected penalty reversal appeal",
+        })
+      );
       toast.success("Penalty reversal appeal dismissed");
       setIsDrawerOpen(false);
       loadAllData(true);
@@ -471,10 +533,12 @@ export default function ComplaintManagement() {
     try {
       setIsSubmitting(true);
       const amountPaise = Math.round(Number(penaltyAmount) * 100);
-      await recommendPenalty(selectedComplaint._id, {
-        amountPaise,
-        note: penaltyReason,
-      });
+      apiData(
+        await recommendPenalty(selectedComplaint._id, {
+          amountPaise,
+          note: penaltyReason,
+        })
+      );
       toast.success("Penalty recommended to Owner for adjudication");
       setPenaltyAmount("");
       setPenaltyReason("");
@@ -487,17 +551,19 @@ export default function ComplaintManagement() {
     }
   };
 
-  // Owner Approve Penalty
+  // Approve Penalty (Owner or Admin with adjudicate_penalties)
   const handleApprovePenalty = async () => {
-    if (!isOwner) {
-      toast.error("Owner role required to approve penalty deduction");
+    if (!canAdjudicatePenalties) {
+      toast.error("Penalty adjudication permission required to approve penalty deduction");
       return;
     }
     try {
       setIsSubmitting(true);
-      await approvePenalty(selectedComplaint._id, {
-        note: reversalNote || "Owner approved penalty",
-      });
+      apiData(
+        await approvePenalty(selectedComplaint._id, {
+          note: reversalNote || "Owner approved penalty",
+        })
+      );
       toast.success("Penalty approved and applied to technician wallet");
       setIsDrawerOpen(false);
       loadAllData(true);
@@ -508,17 +574,19 @@ export default function ComplaintManagement() {
     }
   };
 
-  // Owner Waive Penalty (Cancel before deduction)
+  // Waive Penalty (Cancel before deduction — Owner or Admin with adjudicate_penalties)
   const handleWaivePenalty = async () => {
-    if (!isOwner) {
-      toast.error("Owner role required to waive penalty");
+    if (!canAdjudicatePenalties) {
+      toast.error("Penalty adjudication permission required to waive penalty");
       return;
     }
     try {
       setIsSubmitting(true);
-      await waivePenalty(selectedComplaint._id, {
-        note: reversalNote || "Owner waived penalty",
-      });
+      apiData(
+        await waivePenalty(selectedComplaint._id, {
+          note: reversalNote || "Owner waived penalty",
+        })
+      );
       toast.success("Penalty has been waived (cancelled without deduction)");
       setIsDrawerOpen(false);
       loadAllData(true);
@@ -529,17 +597,19 @@ export default function ComplaintManagement() {
     }
   };
 
-  // Owner Reject Penalty
+  // Reject Penalty (Owner or Admin with adjudicate_penalties)
   const handleRejectPenalty = async () => {
-    if (!isOwner) {
-      toast.error("Owner role required to reject penalty");
+    if (!canAdjudicatePenalties) {
+      toast.error("Penalty adjudication permission required to reject penalty");
       return;
     }
     try {
       setIsSubmitting(true);
-      await rejectPenalty(selectedComplaint._id, {
-        note: reversalNote || "Owner rejected penalty",
-      });
+      apiData(
+        await rejectPenalty(selectedComplaint._id, {
+          note: reversalNote || "Owner rejected penalty",
+        })
+      );
       toast.success("Penalty proposal rejected and dismissed");
       setIsDrawerOpen(false);
       loadAllData(true);
@@ -559,11 +629,13 @@ export default function ComplaintManagement() {
 
     try {
       setIsSubmitting(true);
-      await updateComplaintStatus(selectedComplaint._id, {
-        status: newStatus,
-        resolutionNote: resolutionNote || "Adjudicated by admin",
-        faultParty,
-      });
+      apiData(
+        await updateComplaintStatus(selectedComplaint._id, {
+          status: newStatus,
+          resolutionNote: resolutionNote || "Adjudicated by admin",
+          faultParty,
+        })
+      );
       toast.success(
         `Complaint updated to ${newStatus.replace(/_/g, " ").toUpperCase()}`
       );
@@ -584,9 +656,11 @@ export default function ComplaintManagement() {
     }
     try {
       setIsSubmitting(true);
-      await rejectComplaint(selectedComplaint._id, {
-        reason: resolutionNote,
-      });
+      apiData(
+        await rejectComplaint(selectedComplaint._id, {
+          reason: resolutionNote,
+        })
+      );
       toast.success("Complaint dismissed and closed");
       setIsDrawerOpen(false);
       loadAllData(true);
@@ -604,7 +678,7 @@ export default function ComplaintManagement() {
       return;
     }
     try {
-      await approveRefund(refundId, user?.id || user?._id || "owner");
+      apiData(await approveRefund(refundId, user?.id || user?._id || "owner"));
       toast.success("Refund approved and scheduled for bank transfer");
       loadAllData(true);
     } catch (err) {
@@ -614,7 +688,7 @@ export default function ComplaintManagement() {
 
   const handleRetrySingleRefund = async (refundId) => {
     try {
-      await retryRefund(refundId);
+      apiData(await retryRefund(refundId));
       toast.success("Refund payout requeued");
       loadAllData(true);
     } catch (err) {
@@ -689,8 +763,6 @@ export default function ComplaintManagement() {
     }
 
     const startIndex = (currentPage - 1) * itemsPerPage;
-    const pagedList = list.slice(startIndex, startIndex + itemsPerPage);
-    const totalP = Math.max(1, Math.ceil(list.length / itemsPerPage));
 
     return (
       <Box>
@@ -714,7 +786,7 @@ export default function ComplaintManagement() {
               </Tr>
             </Thead>
             <Tbody>
-              {pagedList.map((c) => {
+              {list.map((c) => {
                 const cust = c.customerId;
                 const tech = c.technicianId?.userId;
                 const custName = cust
@@ -900,14 +972,20 @@ export default function ComplaintManagement() {
           </Table>
         </Box>
 
-        {list.length > 0 && (
-          <Box p={3}>
+        {pagination.total > 0 && (
+          <Box
+            mt={3}
+            borderRadius="12px"
+            border="1px solid"
+            borderColor={isDark ? "gray.700" : "gray.200"}
+            overflow="hidden"
+          >
             <TablePagination
               page={currentPage}
-              totalPages={totalP}
-              totalRows={list.length}
+              totalPages={pagination.totalPages}
+              totalRows={pagination.total}
               indexOfFirst={startIndex}
-              indexOfLast={Math.min(startIndex + itemsPerPage, list.length)}
+              indexOfLast={Math.min(startIndex + itemsPerPage, pagination.total)}
               rowsPerPage={itemsPerPage}
               onPageChange={setCurrentPage}
               onRowsPerPageChange={(v) => {
@@ -1184,7 +1262,7 @@ export default function ComplaintManagement() {
                   <Icon as={FaSearch} color="gray.400" />
                 </InputLeftElement>
                 <Input
-                  placeholder="Search complaint text, customer, technician, ID..."
+                  placeholder="Search complaint text..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   borderRadius="8px"
@@ -1208,7 +1286,10 @@ export default function ComplaintManagement() {
                 w={{ base: "100%", sm: "auto" }}
                 minW="180px"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
                 borderRadius="8px"
                 bg={isDark ? "gray.900" : "white"}
               >
@@ -1223,7 +1304,9 @@ export default function ComplaintManagement() {
 
             <HStack spacing={2}>
               <Badge colorScheme="teal" variant="subtle" borderRadius="full" px={2.5} py={1} fontSize="xs">
-                {complaints.length} Total Complaints
+                {activeTab === 5
+                  ? `${refunds.length} Total Refunds`
+                  : `${pagination.total} Total Complaints`}
               </Badge>
             </HStack>
           </Flex>
@@ -1260,7 +1343,7 @@ export default function ComplaintManagement() {
                   <Icon as={MdReportProblem} boxSize={3.5} />
                   <Text>All Complaints</Text>
                   <Badge colorScheme="teal" borderRadius="full" fontSize="2xs">
-                    {allComplaintsList.length}
+                    {tabCounts.all}
                   </Badge>
                 </HStack>
               </Tab>
@@ -1270,7 +1353,7 @@ export default function ComplaintManagement() {
                   <Icon as={FaTools} boxSize={3.5} />
                   <Text>Services</Text>
                   <Badge colorScheme="blue" borderRadius="full" fontSize="2xs">
-                    {serviceComplaints.length}
+                    {tabCounts.services}
                   </Badge>
                 </HStack>
               </Tab>
@@ -1280,7 +1363,7 @@ export default function ComplaintManagement() {
                   <Icon as={FaBoxOpen} boxSize={3.5} />
                   <Text>Products</Text>
                   <Badge colorScheme="purple" borderRadius="full" fontSize="2xs">
-                    {productComplaints.length}
+                    {tabCounts.products}
                   </Badge>
                 </HStack>
               </Tab>
@@ -1290,7 +1373,7 @@ export default function ComplaintManagement() {
                   <Icon as={FaUserTie} boxSize={3.5} />
                   <Text>Technicians</Text>
                   <Badge colorScheme="orange" borderRadius="full" fontSize="2xs">
-                    {technicianComplaints.length}
+                    {tabCounts.technicians}
                   </Badge>
                 </HStack>
               </Tab>
@@ -1300,7 +1383,7 @@ export default function ComplaintManagement() {
                   <Icon as={FaUser} boxSize={3.5} />
                   <Text>Customers</Text>
                   <Badge colorScheme="cyan" borderRadius="full" fontSize="2xs">
-                    {customerDisputes.length}
+                    {tabCounts.customers}
                   </Badge>
                 </HStack>
               </Tab>
@@ -1324,11 +1407,11 @@ export default function ComplaintManagement() {
                   <Icon as={FaShieldAlt} boxSize={3.5} />
                   <Text>Penalties &amp; Fines</Text>
                   <Badge
-                    colorScheme={penaltyAppeals.length > 0 ? "purple" : "gray"}
+                    colorScheme={tabCounts.penalties > 0 ? "purple" : "gray"}
                     borderRadius="full"
                     fontSize="2xs"
                   >
-                    {penaltyAppeals.length}
+                    {tabCounts.penalties}
                   </Badge>
                 </HStack>
               </Tab>
@@ -1337,27 +1420,27 @@ export default function ComplaintManagement() {
             <TabPanels p={4}>
               {/* Tab 0: All Complaints */}
               <TabPanel p={0}>
-                {renderComplaintTable(allComplaintsList, "Disputes")}
+                {renderComplaintTable(complaints, "Disputes")}
               </TabPanel>
 
               {/* Tab 1: Service Complaints */}
               <TabPanel p={0}>
-                {renderComplaintTable(serviceComplaints, "Service Complaints")}
+                {renderComplaintTable(complaints, "Service Complaints")}
               </TabPanel>
 
               {/* Tab 2: Product Complaints */}
               <TabPanel p={0}>
-                {renderComplaintTable(productComplaints, "Product Complaints")}
+                {renderComplaintTable(complaints, "Product Complaints")}
               </TabPanel>
 
               {/* Tab 3: Technician Complaints */}
               <TabPanel p={0}>
-                {renderComplaintTable(technicianComplaints, "Technician Complaints")}
+                {renderComplaintTable(complaints, "Technician Complaints")}
               </TabPanel>
 
               {/* Tab 4: Customer Disputes */}
               <TabPanel p={0}>
-                {renderComplaintTable(customerDisputes, "Customer Disputes")}
+                {renderComplaintTable(complaints, "Customer Disputes")}
               </TabPanel>
 
               {/* Tab 5: Refunds & Appeals */}
@@ -1367,7 +1450,7 @@ export default function ComplaintManagement() {
 
               {/* Tab 6: Penalties & Infractions */}
               <TabPanel p={0}>
-                {renderComplaintTable(penaltyAppeals, "Penalties & Infractions")}
+                {renderComplaintTable(complaints, "Penalties & Infractions")}
               </TabPanel>
             </TabPanels>
           </Tabs>
@@ -1662,7 +1745,7 @@ export default function ComplaintManagement() {
                           borderRadius="md"
                           bg={isDark ? "gray.900" : "white"}
                         />
-                        {isOwner ? (
+                        {canAdjudicatePenalties ? (
                           <HStack spacing={2}>
                             <Button
                               flex={1}
@@ -1698,14 +1781,14 @@ export default function ComplaintManagement() {
                           </HStack>
                         ) : (
                           <Text fontSize="2xs" color="gray.500" fontStyle="italic">
-                            Owner role is required to approve or waive this penalty.
+                            Penalty adjudication permission is required to approve or waive this penalty.
                           </Text>
                         )}
                       </VStack>
                     )}
 
-                    {/* Recommend Reversal (Admin / Owner) */}
-                    {selectedComplaint.penaltyStatus === "applied" && (
+                    {/* Recommend Reversal (Owner or Admin with adjudicate_penalties) */}
+                    {canAdjudicatePenalties && selectedComplaint.penaltyStatus === "applied" && (
                       <VStack align="stretch" spacing={2.5} mt={3} pt={3} borderTop="1px dashed" borderColor="purple.300">
                         <Text fontSize="xs" fontWeight="700" color="purple.900">
                           Recommend Penalty Reversal
@@ -1747,7 +1830,7 @@ export default function ComplaintManagement() {
                             Recommended reversal: <strong>{formatINR((selectedComplaint.recommendedReversalPaise || 10000) / 100)}</strong>
                           </Text>
                         </Alert>
-                        {isOwner ? (
+                        {canAdjudicatePenalties ? (
                           <HStack spacing={2}>
                             <Button
                               flex={1}
@@ -1773,7 +1856,7 @@ export default function ComplaintManagement() {
                           </HStack>
                         ) : (
                           <Text fontSize="2xs" color="gray.500" fontStyle="italic">
-                            Owner approval required to finalize penalty reversal and wallet credit.
+                            Penalty adjudication permission is required to finalize penalty reversal.
                           </Text>
                         )}
                       </VStack>
@@ -1805,7 +1888,7 @@ export default function ComplaintManagement() {
                       </Alert>
                     )}
                   </Box>
-                ) : (
+                ) : canAdjudicatePenalties ? (
                   <Box
                     p={4}
                     borderRadius="xl"
@@ -1820,7 +1903,7 @@ export default function ComplaintManagement() {
                       </Text>
                     </HStack>
                     <Text fontSize="2xs" color="gray.600" mb={3}>
-                      Recommend an infraction fine against the technician. Requires Owner approval before debiting wallet.
+                      Recommend an infraction fine against the technician for district adjudication.
                     </Text>
                     <VStack align="stretch" spacing={2.5}>
                       <Input
@@ -1851,10 +1934,10 @@ export default function ComplaintManagement() {
                       </Button>
                     </VStack>
                   </Box>
-                )}
+                ) : null}
 
                 {/* Adjudication Decision Action Box */}
-                {(selectedComplaint.status === "open" ||
+                {canManageComplaints && (selectedComplaint.status === "open" ||
                   selectedComplaint.status === "under_review") && (
                   <Box
                     p={4}

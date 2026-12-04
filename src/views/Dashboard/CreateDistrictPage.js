@@ -26,6 +26,8 @@ import {
   MdClear,
 } from "react-icons/md";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useAppSelector } from "store/hooks";
+import { selectAuthInitialized, selectIsOwner } from "store/slices/authSlice";
 import ZoneMap from "components/Map/ZoneMap";
 import {
   TAMIL_NADU_DISTRICTS,
@@ -50,6 +52,14 @@ export default function CreateDistrictPage({ isEditing: isEditingProp }) {
 
   const isEditing = Boolean(isEditingProp || routeId);
   const districtId = routeId || searchParams.get("id");
+  const authInitialized = useAppSelector(selectAuthInitialized);
+  const isOwner = useAppSelector(selectIsOwner);
+
+  useEffect(() => {
+    if (authInitialized && !isEditing && !isOwner) {
+      navigate("/access-denied", { replace: true });
+    }
+  }, [authInitialized, isEditing, isOwner, navigate]);
 
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);

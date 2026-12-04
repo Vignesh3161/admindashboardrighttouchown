@@ -271,21 +271,37 @@ export default function ServiceManagement() {
   const [newCategory, setNewCategory] = useState(initialCategory);
   const [newService, setNewService] = useState(initialService);
   const [gstPercentage, setGstPercentage] = useState(0);
+  const [gstModel, setGstModel] = useState("inclusive_v3");
+  const [commissionGstPercentage, setCommissionGstPercentage] = useState(18);
+  const [tcsPercentage, setTcsPercentage] = useState(1);
+  const [tcsEnabled, setTcsEnabled] = useState(true);
   const [isGstModalOpen, setIsGstModalOpen] = useState(false);
+
+  const applyGstConfig = useCallback((result = {}) => {
+    const rate = Number(result?.gstPercentage ?? 0);
+    if (Number.isFinite(rate)) setGstPercentage(rate);
+    setGstModel(result?.gstModel || "inclusive_v3");
+
+    const commissionGst = Number(result?.commissionGstPercentage ?? 18);
+    setCommissionGstPercentage(Number.isFinite(commissionGst) ? commissionGst : 18);
+
+    const tcs = Number(result?.tcsPercentage ?? 1);
+    setTcsPercentage(Number.isFinite(tcs) ? tcs : 1);
+    setTcsEnabled(result?.tcsEnabled !== false);
+  }, []);
 
   useEffect(() => {
     let active = true;
     getGstSetting()
       .then(({ data, error }) => {
         if (!active || error) return;
-        const rate = Number(data?.result?.gstPercentage ?? 0);
-        if (Number.isFinite(rate)) setGstPercentage(rate);
+        applyGstConfig(data?.result);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, []);
+  }, [applyGstConfig]);
 
 
   const serviceTypeOptions = ["Installation", "Maintenance", "Repair", "Inspection"];
@@ -1473,7 +1489,12 @@ export default function ServiceManagement() {
         setDeletedImages={setDeletedImages}
         handleSubmitService={handleSubmitService}
         gstPercentage={gstPercentage}
+        gstModel={gstModel}
+        commissionGstPercentage={commissionGstPercentage}
+        tcsPercentage={tcsPercentage}
+        tcsEnabled={tcsEnabled}
         setGstPercentage={setGstPercentage}
+        onGstConfigChange={applyGstConfig}
         formError={formError}
         onClearError={() => setFormError(null)}
       />
@@ -2720,7 +2741,18 @@ export default function ServiceManagement() {
       <GstSettingsModal
         isOpen={isGstModalOpen}
         onClose={() => setIsGstModalOpen(false)}
-        onSuccess={(rate) => setGstPercentage(rate)}
+        onSuccess={(result) => {
+          if (result) {
+            applyGstConfig(result);
+            return;
+          }
+          getGstSetting()
+            .then(({ data, error }) => {
+              if (error) return;
+              applyGstConfig(data?.result);
+            })
+            .catch(() => {});
+        }}
       />
 
       <ConfirmActionModal

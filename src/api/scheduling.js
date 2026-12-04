@@ -23,8 +23,58 @@ export const getDispatchFailed = (params = { page: 1, limit: 25 }) =>
 export const getDispatchPending = (params = { status: "pending" }) =>
   handle(apiClient.get("/admin/dispatch/pending", { params }));
 
+/**
+ * Requeue a single failed/pending DispatchOutbox row by its outbox row ID.
+ * Do NOT pass a ServiceBooking ID here — use requeueBookingOutbox(bookingId) instead.
+ * @param {string} dispatchId - DispatchOutbox._id
+ * @param {Object} [body={}]
+ */
 export const retryDispatch = (dispatchId, body = {}) =>
   handle(apiClient.post(`/admin/dispatch/${dispatchId}/retry`, body));
+
+/**
+ * Requeue failed or stale DispatchOutbox rows belonging to a booking.
+ * @param {string} bookingId - ServiceBooking._id
+ * @param {Object} [body={}]
+ */
+export const requeueBookingOutbox = (bookingId, body = {}) =>
+  handle(apiClient.post(`/admin/dispatch/booking/${bookingId}/requeue-outbox`, body));
+
+/**
+ * Trigger a fresh broadcast for an unassigned instant/non-pooled booking.
+ * @param {string} bookingId - ServiceBooking._id
+ * @param {Object} [body={}]
+ */
+export const rebroadcastBooking = (bookingId, body = {}) =>
+  handle(apiClient.post(`/admin/dispatch/booking/${bookingId}/rebroadcast`, body));
+
+/**
+ * Manually assign an eligible online technician to an unassigned instant booking.
+ * @param {string} bookingId - ServiceBooking._id
+ * @param {Object} body
+ * @param {string} body.technicianProfileId
+ * @param {string} [body.reason]
+ */
+export const assignInstantBooking = (bookingId, body) =>
+  handle(apiClient.post(`/admin/dispatch/booking/${bookingId}/assign`, body));
+
+/**
+ * Unified Admin Reassign (Instant + Scheduled, active or recoverable).
+ */
+export const reassignBooking = (bookingId, body) =>
+  handle(apiClient.post(`/admin/dispatch/booking/${bookingId}/reassign`, body));
+
+/**
+ * Unassign an unresponsive or stalled technician cleanly and reopen/re-broadcast.
+ */
+export const releaseBookingTechnician = (bookingId, body = {}) =>
+  handle(apiClient.post(`/admin/dispatch/booking/${bookingId}/release-technician`, body));
+
+/**
+ * Resolve an active overtime booking by marking it completed (with audit reason).
+ */
+export const forceCompleteBooking = (bookingId, body = {}) =>
+  handle(apiClient.post(`/admin/dispatch/booking/${bookingId}/force-complete`, body));
 
 export const retryFailedDispatches = (body = {}) =>
   handle(apiClient.post("/admin/dispatch/retry-failed", body));
@@ -45,6 +95,36 @@ export const getSchedulingBookingById = (bookingId) =>
 
 export const getBroadcastAudit = (bookingId) =>
   handle(apiClient.get(`/admin/zone-geofence/jobs/${bookingId}/broadcast-audit`));
+
+/**
+ * Cancel a booking as an Admin/Owner (₹0 customer fee, zero technician penalty).
+ * @param {string} bookingId
+ * @param {Object} body
+ * @param {string} body.reason - Required plain-English audit reason
+ */
+export const adminCancelBooking = (bookingId, body) =>
+  handle(apiClient.put(`/user/booking/admin/${bookingId}/cancel`, body));
+
+/**
+ * Reschedule a booking as an Admin/Owner to a new IST date and slot.
+ * @param {string} bookingId
+ * @param {Object} body
+ * @param {string} body.scheduledDate - YYYY-MM-DD in Asia/Kolkata
+ * @param {string} body.scheduledTime - HH:MM slot start time
+ * @param {string} body.reason - Required plain-English audit reason
+ * @param {boolean} [body.releaseTechnician] - Release assigned technician to pool without penalty
+ */
+export const adminRescheduleBooking = (bookingId, body) =>
+  handle(apiClient.put(`/user/booking/admin/${bookingId}/reschedule`, body));
+
+/**
+ * Soft-archive a terminal booking (preserves financial/GST snapshots and audit history).
+ * @param {string} bookingId
+ * @param {Object} body
+ * @param {string} body.reason - Required plain-English audit reason
+ */
+export const adminArchiveBooking = (bookingId, body) =>
+  handle(apiClient.put(`/user/booking/admin/${bookingId}/archive`, body));
 
 /* ================= 3. TECHNICIAN SERVICE BASE LOCATIONS ================= */
 
@@ -116,7 +196,14 @@ export const getScheduledPoolBookings = (params = { status: "all", page: 1, limi
   handle(apiClient.get("/admin/scheduled-pool", { params }));
 
 /**
+ * Fetch Scheduled Job Pool operations metrics (unclaimed pool age, avg time-to-assign, top release leaderboard).
+ */
+export const getScheduledPoolMetrics = () =>
+  handle(apiClient.get("/admin/scheduled-pool/metrics"));
+
+/**
  * Discover eligible candidate technicians and reasons why others were disqualified.
+ * Supports both scheduled pool and instant bookings.
  * @param {string} bookingId
  */
 export const getEligibleTechnicians = (bookingId) =>
@@ -127,9 +214,23 @@ export const getEligibleTechnicians = (bookingId) =>
  * @param {string} bookingId
  * @param {Object} body
  * @param {string} body.technicianProfileId
+ * @param {string} [body.reason]
  */
-export const assignScheduledPoolJob = (bookingId, body) =>
-  handle(apiClient.post(`/admin/scheduled-pool/${bookingId}/assign`, body));
+export const assignScheduledPoolJob = (bookingId, { technicianProfileId, reason } = {}) =>
+  handle(
+    apiClient.post(`/admin/scheduled-pool/${bookingId}/assign`, {
+      technicianProfileId,
+      ...(reason ? { reason } : {}),
+    })
+  );
+
+/**
+ * Re-notify eligible technicians for an unassigned scheduled pool booking.
+ * @param {string} bookingId
+ * @param {Object} [body={}]
+ */
+export const notifyScheduledPool = (bookingId, body = {}) =>
+  handle(apiClient.post(`/admin/scheduled-pool/${bookingId}/notify`, body));
 
 /**
  * Emergency swap/reassign an assigned technician with a replacement.
@@ -150,13 +251,19 @@ export const reopenScheduledPoolJob = (bookingId) =>
 
 /**
  * Update administrative review status and investigation notes on a pooled booking.
+ * Uses the single canonical contract `{ status, note }`.
  * @param {string} bookingId
  * @param {Object} body
- * @param {'open'|'reviewed'|'investigating'|'dismissed'} [body.adminReviewStatus]
- * @param {string} [body.reviewNote]
+ * @param {'open'|'reviewed'|'closed'} body.status
+ * @param {string} [body.note]
  */
-export const updateScheduledPoolReview = (bookingId, body) =>
-  handle(apiClient.patch(`/admin/scheduled-pool/${bookingId}/review`, body));
+export const updateScheduledPoolReview = (bookingId, { status, note } = {}) =>
+  handle(
+    apiClient.patch(`/admin/scheduled-pool/${bookingId}/review`, {
+      status,
+      note: note ?? "",
+    })
+  );
 
 /**
  * Get runtime Scheduled Job Pool configuration.

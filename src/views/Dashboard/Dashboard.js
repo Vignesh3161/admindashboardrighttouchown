@@ -8,6 +8,7 @@ import {
   Text,
   HStack,
   Button,
+  Badge,
 } from "@chakra-ui/react";
 import {
   FaBoxOpen,
@@ -17,7 +18,12 @@ import {
   FaTools,
 } from "react-icons/fa";
 import { useAppDispatch, useAppSelector } from "store/hooks";
-import { isOwnerRole, selectRole } from "store/slices/authSlice";
+import {
+  isOwnerRole,
+  selectAssignedDistrictIds,
+  selectAssignedDistricts,
+  selectRole,
+} from "store/slices/authSlice";
 import {
   fetchCategories,
   fetchProducts,
@@ -50,13 +56,32 @@ import {
   fetchDashboardInsights,
   normalizeMonthlySeries,
 } from "components/Dashboard/dashboardInsights";
+import {
+  ADMIN_BOOKING_EVENT,
+  ADMIN_FINANCE_EVENT,
+  ADMIN_PRODUCT_FLOW_EVENT,
+  ADMIN_TECHNICIAN_EVENT,
+} from "hooks/useAdminSocket";
+import { useAdminLiveSync } from "hooks/useAdminLiveSync";
 
 
 export default function Dashboard() {
   const dispatch = useAppDispatch();
   const userRole = useAppSelector(selectRole);
   const isOwner = isOwnerRole(userRole);
-  const serviceBookings = useAppSelector(selectServiceBookings);
+  const assignedDistricts = useAppSelector(selectAssignedDistricts);
+  const assignedDistrictIds = useAppSelector(selectAssignedDistrictIds);
+  const rawServiceBookings = useAppSelector(selectServiceBookings);
+  const serviceBookings = useMemo(() => {
+    const list = Array.isArray(rawServiceBookings) ? rawServiceBookings : [];
+    if (isOwner) return list;
+    if (!assignedDistrictIds || assignedDistrictIds.length === 0) return [];
+    const allowedSet = new Set(assignedDistrictIds.map(String));
+    return list.filter((b) => {
+      const distId = String(b?.districtId?._id || b?.districtId || "").trim();
+      return distId && allowedSet.has(distId);
+    });
+  }, [rawServiceBookings, isOwner, assignedDistrictIds]);
   const productBookings = useAppSelector(selectProductBookings);
   const serviceCategories = useAppSelector(selectServiceCategories);
   const productCategories = useAppSelector(selectProductCategories);
@@ -161,6 +186,24 @@ export default function Dashboard() {
       isMounted = false;
     };
   }, [dispatchDashboardData, hasExistingData, isOwner]);
+
+  useAdminLiveSync(
+    [
+      ADMIN_BOOKING_EVENT,
+      ADMIN_PRODUCT_FLOW_EVENT,
+      ADMIN_FINANCE_EVENT,
+      ADMIN_TECHNICIAN_EVENT,
+    ],
+    () => {
+      dispatchDashboardData(true);
+      if (isOwner) {
+        fetchDashboardInsights(true).then((data) => {
+          if (data) setInsights(data);
+        });
+      }
+    },
+    { debounceMs: 600 }
+  );
 
   const serviceAnalytics = useMemo(
     () => buildDomainAnalytics(serviceBookings, serviceCategories, "service"),
@@ -362,6 +405,11 @@ export default function Dashboard() {
                   Live
                 </Text>
               </HStack>
+              {!isOwner && assignedDistricts.length > 0 && (
+                <Badge colorScheme="teal" borderRadius="full" px={2.5} py={0.5} fontSize="2xs">
+                  {assignedDistricts.map((d) => d.name).join(", ")}
+                </Badge>
+              )}
             </HStack>
             <Text fontSize="xs" color={subTextColor} mt={0.5}>
               Live dispatch metrics, real-time demand, and revenue health

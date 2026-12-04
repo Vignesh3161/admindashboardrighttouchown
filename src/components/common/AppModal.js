@@ -103,6 +103,7 @@ export default function AppModal({
       <ModalOverlay
         bg="blackAlpha.700"
         backdropFilter="blur(6px)"
+        overscrollBehavior="contain"
         zIndex={zIndex}
       />
       <ModalContent
@@ -111,6 +112,7 @@ export default function AppModal({
         boxShadow="2xl"
         border="1px solid"
         borderColor={borderColor}
+        overscrollBehavior="contain"
         zIndex={zIndex + 1}
         mx={{ base: 3, md: 4 }}
         w="full"
@@ -227,6 +229,7 @@ export default function AppModal({
               {secondaryAction !== null && (
                 <Button
                   ref={secondaryAction?.ref}
+                  type="button"
                   size="sm"
                   variant={secondaryAction?.variant || "ghost"}
                   onClick={secondaryAction?.onClick || onClose}
@@ -238,6 +241,8 @@ export default function AppModal({
               )}
               {primaryAction && (
                 <Button
+                  type={primaryAction.type || "button"}
+                  form={primaryAction.form}
                   size="sm"
                   colorScheme={primaryAction.colorScheme || "teal"}
                   onClick={primaryAction.onClick}
@@ -274,6 +279,8 @@ AppModal.propTypes = {
   footer: PropTypes.node,
   primaryAction: PropTypes.shape({
     label: PropTypes.node,
+    type: PropTypes.string,
+    form: PropTypes.string,
     onClick: PropTypes.func,
     isLoading: PropTypes.bool,
     loadingText: PropTypes.string,
