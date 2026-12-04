@@ -1,4 +1,34 @@
 const REFUND_STATUS_META = {
+  draft: {
+    label: "Draft",
+    colorScheme: "purple",
+    dot: "purple.500",
+  },
+  verified: {
+    label: "Verified",
+    colorScheme: "purple",
+    dot: "purple.500",
+  },
+  approved: {
+    label: "Approved",
+    colorScheme: "teal",
+    dot: "teal.500",
+  },
+  executing: {
+    label: "Executing",
+    colorScheme: "blue",
+    dot: "blue.500",
+  },
+  rejected: {
+    label: "Rejected",
+    colorScheme: "red",
+    dot: "red.500",
+  },
+  abandoned: {
+    label: "Abandoned",
+    colorScheme: "gray",
+    dot: "gray.400",
+  },
   pending_execution: {
     label: "Queued",
     colorScheme: "blue",
@@ -45,7 +75,8 @@ export const REFUND_FILTERS = [
 ];
 
 export const getRefundStatusMeta = (refund) => {
-  if (refund?.awaitingApproval) {
+  const statusKey = String(refund?.status || "").toLowerCase();
+  if (refund?.awaitingApproval || statusKey === "verified") {
     return {
       key: "awaiting_approval",
       label: "Awaiting approval",
@@ -67,6 +98,7 @@ export const getRefundStatusMeta = (refund) => {
 export const getRefundBucket = (refund) => {
   if (refund?.awaitingApproval) return "awaiting";
   const status = String(refund?.status || "").toLowerCase();
+  if (status === "verified") return "awaiting";
   if (status === "processed") return "refunded";
   if (["failed", "manual_review", "unrefundable_source"].includes(status)) {
     return "attention";
@@ -159,14 +191,16 @@ export const getRefundBookingId = (refund) => {
 };
 
 export const getRailLabel = (rail) =>
-  rail === "razorpayx_payout"
+  ["manual_bank", "razorpayx_payout"].includes(rail)
     ? "Bank / UPI payout"
     : "Original payment method";
+
+export const isManualRefund = (refund) => refund?.rail === "manual_bank";
 
 export const isRefundRetryable = (refund) => {
   const status = String(refund?.status || "").toLowerCase();
   return (
-    refund?.rail !== "razorpayx_payout" &&
+    !["manual_bank", "razorpayx_payout"].includes(refund?.rail) &&
     ["failed", "manual_review"].includes(status) &&
     Number(refund?.attempts || 0) < 3
   );
@@ -176,7 +210,9 @@ export const isRefundPayoutEligible = (refund) => {
   const status = String(refund?.status || "").toLowerCase();
   return (
     !refund?.awaitingApproval &&
-    status !== "processed" &&
-    refund?.rail !== "razorpayx_payout"
+    !refund?.providerRefundId &&
+    !["processed", "draft", "verified", "rejected", "abandoned", "executing"].includes(
+      status
+    )
   );
 };

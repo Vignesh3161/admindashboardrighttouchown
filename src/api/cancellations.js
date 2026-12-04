@@ -27,6 +27,11 @@ export const updateCancellationNote = (bookingId, note) =>
     apiClient.put(`/admin/cancellations/${bookingId}/note`, { note })
   );
 
+export const recordCancellationManualRefund = (bookingId, body) =>
+  handle(
+    apiClient.post(`/admin/cancellations/${bookingId}/manual-refund`, body)
+  );
+
 export const waiveCancellationFee = (bookingId, reason) =>
   handle(
     apiClient.post(`/admin/cancellations/${bookingId}/waive`, { reason })

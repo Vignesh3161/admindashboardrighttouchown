@@ -199,7 +199,9 @@ const dashRoutes = [
     icon: <FaWallet color={ICON_COLOR} size={ICON_SIZE} />,
     element: <AdminPayments />,
     layout: "/owner",
-    roles: ["owner"],
+    roles: ["owner", "admin"],
+    moduleKey: "complaints",
+    requiredAction: "view",
     hideInSidebar: true,
   },
   {

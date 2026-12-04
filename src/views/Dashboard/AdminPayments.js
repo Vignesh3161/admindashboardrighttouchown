@@ -54,6 +54,7 @@ import TablePagination from "components/common/TablePagination";
 import StatusBadge from "components/common/StatusBadge";
 import { useAppToast } from "components/feedback";
 import RefundDetailsDrawer from "components/AdminPayments/RefundDetailsDrawer";
+import RecordTransferModal from "components/refunds/RecordTransferModal";
 import {
   REFUND_FILTERS,
   formatDate,
@@ -69,13 +70,19 @@ import {
   isRefundRetryable,
 } from "components/AdminPayments/refundUtils";
 import {
+  approveCustomerPayoutRefund,
   approveRefund,
   customerPayoutRefund,
+  getRefundDetail,
   listRefunds,
+  recordCustomerPayoutRefund,
   retryRefund,
+  verifyRefund,
 } from "api/refundsComplaints";
 import { ADMIN_FINANCE_EVENT } from "hooks/useAdminSocket";
 import { useAdminLiveSync } from "hooks/useAdminLiveSync";
+import { useAppSelector } from "store/hooks";
+import { selectRole } from "store/slices/authSlice";
 
 const BRAND = "#008080";
 
@@ -209,6 +216,29 @@ function KpiCard({ label, value, hint, icon, accent, softBg, onClick }) {
 export default function AdminPayments() {
   const navigate = useNavigate();
   const toast = useAppToast();
+  const currentUser = useAppSelector((state) => state.auth?.user);
+  const role = String(
+    useAppSelector(selectRole) || currentUser?.role || ""
+  ).toLowerCase();
+  const canApproveRefunds = ["owner", "finance_approver"].includes(role);
+  const canRecordManualRefund =
+    role === "owner" ||
+    (role === "admin" &&
+      Boolean(
+        currentUser?.adminPermissions?.complaints?.enabled &&
+          currentUser?.adminPermissions?.complaints?.actions?.includes(
+            "record_manual_refund"
+          )
+      ));
+  const canManageComplaints =
+    role === "owner" ||
+    (role === "admin" &&
+      Boolean(
+        currentUser?.adminPermissions?.complaints?.enabled &&
+          currentUser?.adminPermissions?.complaints?.actions?.includes(
+            "manage_complaints"
+          )
+      ));
 
   const [refunds, setRefunds] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -219,9 +249,12 @@ export default function AdminPayments() {
   const [rowsPerPage, setRowsPerPage] = useState(10);
 
   const [selectedRefund, setSelectedRefund] = useState(null);
+  const [refundDetail, setRefundDetail] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState(null);
   const [actionBusy, setActionBusy] = useState("");
+  const [transferTarget, setTransferTarget] = useState(null);
+  const [transferBusy, setTransferBusy] = useState(false);
 
   const [payoutTarget, setPayoutTarget] = useState(null);
   const [payoutType, setPayoutType] = useState("bank");
@@ -332,19 +365,27 @@ export default function AdminPayments() {
     return filteredRefunds.slice(start, start + rowsPerPage);
   }, [filteredRefunds, page, rowsPerPage]);
 
-  const openDrawer = (refund) => {
+  const openDrawer = async (refund) => {
     setSelectedRefund(refund);
+    setRefundDetail(null);
     setDrawerOpen(true);
+    const refundId = String(refund._id || refund.id || "");
+    const { data } = await getRefundDetail(refundId);
+    if (data?.result) {
+      setRefundDetail(data.result);
+      if (data.result.refund) setSelectedRefund(data.result.refund);
+    }
   };
 
   const closeDrawer = () => {
     setDrawerOpen(false);
     setSelectedRefund(null);
+    setRefundDetail(null);
   };
 
-  const openConfirm = (type, refund) => {
+  const openConfirm = (type, refund, extra = {}) => {
     setDrawerOpen(false);
-    setConfirmAction({ type, refund });
+    setConfirmAction({ type, refund, ...extra });
   };
 
   const closeConfirm = () => {
@@ -357,20 +398,32 @@ export default function AdminPayments() {
     const refundId = String(
       confirmAction.refund._id || confirmAction.refund.id || ""
     );
-    setActionBusy(confirmAction.type);
+    const action = confirmAction.type;
+    const payoutId = String(
+      confirmAction.payoutId || refundDetail?.payout?._id || ""
+    );
+    setActionBusy(action);
 
-    const { error } =
-      confirmAction.type === "approve"
+    const response =
+      action === "verify"
+        ? await verifyRefund(refundId)
+        : action === "approve"
         ? await approveRefund(refundId)
+        : action === "approve_payout"
+        ? await approveCustomerPayoutRefund(payoutId)
         : await retryRefund(refundId);
 
     setActionBusy("");
 
-    if (error) {
-      toast.error(error, {
+    if (response.error) {
+      toast.error(response.error, {
         title:
-          confirmAction.type === "approve"
+          action === "verify"
+            ? "Could not verify refund"
+            : action === "approve"
             ? "Could not approve refund"
+            : action === "approve_payout"
+            ? "Could not approve payout"
             : "Could not retry refund",
         duration: 3500,
         isClosable: true,
@@ -380,18 +433,27 @@ export default function AdminPayments() {
 
     toast({
       title:
-        confirmAction.type === "approve"
+        action === "verify"
+          ? "Refund verified"
+          : action === "approve"
           ? "Refund approved"
+          : action === "approve_payout"
+          ? "Payout approved"
           : "Refund re-queued",
       description:
-        confirmAction.type === "approve"
+        action === "verify"
+          ? "The refund is now waiting for Owner/Finance approval."
+          : action === "approve"
           ? "The refund is now queued for execution."
+          : action === "approve_payout"
+          ? "The payout is ready to be recorded after transfer."
           : "A new execution attempt has been scheduled.",
       status: "success",
       duration: 2600,
       isClosable: true,
     });
     setConfirmAction(null);
+    if (selectedRefund) openDrawer(selectedRefund);
     loadRefunds();
   };
 
@@ -410,6 +472,38 @@ export default function AdminPayments() {
   const closePayout = () => {
     if (payoutSaving) return;
     setPayoutTarget(null);
+  };
+
+  const openTransfer = (payout) => {
+    setDrawerOpen(false);
+    setTransferTarget(payout || refundDetail?.payout || null);
+  };
+
+  const closeTransfer = () => {
+    if (transferBusy) return;
+    setTransferTarget(null);
+  };
+
+  const submitTransfer = async (payload) => {
+    if (!transferTarget?._id) return false;
+    setTransferBusy(true);
+    const { data, error } = await recordCustomerPayoutRefund(
+      transferTarget._id,
+      payload
+    );
+    setTransferBusy(false);
+    if (error) {
+      throw new Error(String(error));
+    }
+    toast.success(
+      data?.result?.idempotent
+        ? "This transfer was already recorded."
+        : "Customer transfer recorded."
+    );
+    setTransferTarget(null);
+    if (selectedRefund) openDrawer(selectedRefund);
+    loadRefunds();
+    return true;
   };
 
   const submitPayout = async () => {
@@ -1034,9 +1128,14 @@ export default function AdminPayments() {
                       const grossPaise = Number(
                         refund.grossPaise || amountPaise
                       );
-                      const awaitingApproval = Boolean(
-                        refund.awaitingApproval
-                      );
+                      const statusKey = String(
+                        refund.status || ""
+                      ).toLowerCase();
+                      const awaitingApproval =
+                        Boolean(refund.awaitingApproval) ||
+                        statusKey === "verified";
+                      const canVerify = statusKey === "draft";
+                      const isManual = refund.rail === "manual_bank";
                       const canRetry = isRefundRetryable(refund);
 
                       return (
@@ -1148,7 +1247,21 @@ export default function AdminPayments() {
                             textAlign="right"
                           >
                             <HStack justify="flex-end" spacing={2}>
-                              {awaitingApproval ? (
+                              {canManageComplaints && canVerify ? (
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  colorScheme="blue"
+                                  borderRadius="8px"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openConfirm("verify", refund);
+                                  }}
+                                >
+                                  Verify
+                                </Button>
+                              ) : null}
+                              {awaitingApproval && canApproveRefunds ? (
                                 <Button
                                   size="xs"
                                   bg={BRAND}
@@ -1164,7 +1277,33 @@ export default function AdminPayments() {
                                   Approve
                                 </Button>
                               ) : null}
-                              {canRetry ? (
+                              {isManual &&
+                              String(refund.status || "").toLowerCase() !== "processed" ? (
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  colorScheme="teal"
+                                  borderRadius="8px"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    const reportId = String(
+                                      refund.reportId?._id ||
+                                        refund.reportId ||
+                                        ""
+                                    );
+                                    navigate(
+                                      reportId
+                                        ? "/owner/complaints"
+                                        : "/owner/cancellation-management"
+                                    );
+                                  }}
+                                >
+                                  {String(refund.reportId || "").trim()
+                                    ? "Open complaint"
+                                    : "Record in Cancellations"}
+                                </Button>
+                              ) : null}
+                              {canRetry && canApproveRefunds ? (
                                 <Button
                                   size="xs"
                                   variant="outline"
@@ -1273,39 +1412,77 @@ export default function AdminPayments() {
         isOpen={drawerOpen}
         onClose={closeDrawer}
         refund={selectedRefund}
+        payout={refundDetail?.payout || null}
         busyAction={actionBusy}
+        canApprove={canApproveRefunds}
+        canRecord={canRecordManualRefund}
+        canManage={canManageComplaints}
+        onVerify={(refund) => openConfirm("verify", refund)}
         onApprove={(refund) => openConfirm("approve", refund)}
         onRetry={(refund) => openConfirm("retry", refund)}
         onSendPayout={openPayout}
+        onApprovePayout={(payout) =>
+          openConfirm("approve_payout", selectedRefund, {
+            payoutId: payout?._id,
+          })
+        }
+        onRecordTransfer={openTransfer}
       />
 
       <AppModal
         isOpen={Boolean(confirmAction)}
         onClose={closeConfirm}
         title={
-          confirmAction?.type === "approve"
+          confirmAction?.type === "verify"
+            ? "Verify this refund?"
+            : confirmAction?.type === "approve"
             ? "Approve this refund?"
+            : confirmAction?.type === "approve_payout"
+            ? "Approve this customer payout?"
             : "Retry this refund?"
         }
         subtitle={
-          confirmAction?.type === "approve"
+          confirmAction?.type === "verify"
+            ? "Verification sends the refund to Owner/Finance for final approval."
+            : confirmAction?.type === "approve"
             ? "The refund will leave the approval queue and start execution."
+            : confirmAction?.type === "approve_payout"
+            ? "The payout becomes ready for the transfer to be recorded."
             : "A new execution attempt will be scheduled for this refund."
         }
         icon={
-          confirmAction?.type === "approve" ? FaShieldAlt : FaRedoAlt
+          confirmAction?.type === "approve_payout"
+            ? FaPaperPlane
+            : confirmAction?.type === "verify" || confirmAction?.type === "approve"
+            ? FaShieldAlt
+            : FaRedoAlt
         }
-        tone={confirmAction?.type === "approve" ? "success" : "warning"}
+        tone={
+          confirmAction?.type === "approve" ||
+          confirmAction?.type === "approve_payout"
+            ? "success"
+            : "warning"
+        }
         size="md"
         isBusy={Boolean(actionBusy)}
         primaryAction={{
           label:
-            confirmAction?.type === "approve"
+            confirmAction?.type === "verify"
+              ? "Verify refund"
+              : confirmAction?.type === "approve"
               ? "Approve refund"
+              : confirmAction?.type === "approve_payout"
+              ? "Approve payout"
               : "Retry refund",
           onClick: runConfirmAction,
           isLoading: Boolean(actionBusy),
-          colorScheme: confirmAction?.type === "approve" ? "teal" : "orange",
+          colorScheme:
+            confirmAction?.type === "verify"
+              ? "blue"
+              : confirmAction?.type === "approve" ||
+                confirmAction?.type === "approve_payout"
+              ? "teal"
+              : "orange",
         }}
         secondaryAction={{
           label: "Cancel",
@@ -1341,8 +1518,12 @@ export default function AdminPayments() {
               />
             </Flex>
             <Text fontSize="sm" color="gray.600" lineHeight="tall">
-              {confirmAction.type === "approve"
+              {confirmAction.type === "verify"
+                ? "Confirm the customer, amount, and payment reference are correct. The refund will wait for Owner/Finance approval and this action is recorded in the audit trail."
+                : confirmAction.type === "approve"
                 ? "Approve only after the refund has been verified. The customer refund will move into the execution queue and this action is recorded in the audit trail."
+                : confirmAction.type === "approve_payout"
+                ? "Approve only after the payout destination and amount have been checked. The next step is to send the transfer and record its UTR."
                 : `This refund has ${Number(
                     confirmAction.refund.attempts || 0
                   )} failed attempt${
@@ -1542,6 +1723,18 @@ export default function AdminPayments() {
           </VStack>
         ) : null}
       </AppModal>
+
+      <RecordTransferModal
+        isOpen={Boolean(transferTarget)}
+        onClose={closeTransfer}
+        onConfirm={submitTransfer}
+        amountPaise={Number(
+          transferTarget?.amountPaise ||
+            getRefundAmountPaise(selectedRefund || {}) ||
+            0
+        )}
+        isSubmitting={transferBusy}
+      />
     </Box>
   );
 }

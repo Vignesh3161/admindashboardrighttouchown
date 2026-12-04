@@ -7,13 +7,42 @@ export const previewRefund = (body) =>
 export const createRefund = (body) =>
   handle(apiClient.post("/admin/refunds", body));
 
+export const verifyRefund = (refundId, body = {}) =>
+  handle(apiClient.post(`/admin/refunds/${refundId}/verify`, body));
+
 export const approveRefund = (refundId, approvedBy) => {
   const payload = typeof approvedBy === "object" ? approvedBy : { approvedBy };
   return handle(apiClient.post(`/admin/refunds/${refundId}/approve`, payload));
 };
 
+export const rejectRefund = (refundId, body = {}) =>
+  handle(apiClient.post(`/admin/refunds/${refundId}/reject`, body));
+
+export const executeRefund = (refundId, body = {}) =>
+  handle(apiClient.post(`/admin/refunds/${refundId}/execute`, body));
+
 export const retryRefund = (refundId) =>
   handle(apiClient.post(`/admin/refunds/${refundId}/retry`));
+
+export const getRefundDetail = (refundId) =>
+  handle(apiClient.get(`/admin/refunds/${refundId}`));
+
+export const approveCustomerPayoutRefund = (payoutId, body = {}) =>
+  handle(apiClient.post(`/admin/refunds/customer-payout/${payoutId}/approve`, body));
+
+export const recordCustomerPayoutRefund = (payoutId, body) =>
+  handle(
+    apiClient.post(`/admin/refunds/customer-payout/${payoutId}/record-transfer`, body)
+  );
+
+export const requestRefundAbandonment = (refundId, body) =>
+  handle(apiClient.post(`/admin/refunds/${refundId}/abandon`, body));
+
+export const approveRefundAbandonment = (refundId, body) =>
+  handle(apiClient.post(`/admin/refunds/${refundId}/abandon/approve`, body));
+
+export const recordComplaintManualRefund = (complaintId, body) =>
+  handle(apiClient.post(`/admin/complaints/${complaintId}/manual-refund`, body));
 
 export const customerPayoutRefund = (refundId, destination) => {
   const payload =
@@ -50,6 +79,9 @@ export const updateComplaintStatus = (id, body) =>
 export const recommendPenalty = (id, body) =>
   handle(apiClient.post(`/admin/complaints/${id}/penalty/recommend`, body));
 
+export const applyPenaltyDirect = (id, body) =>
+  handle(apiClient.post(`/admin/complaints/${id}/penalty/apply`, body));
+
 export const approvePenalty = (id, body) =>
   handle(apiClient.post(`/admin/complaints/${id}/penalty/approve`, body));
 
@@ -82,4 +114,19 @@ export const upsertPenaltyPolicyRule = (body) =>
 
 export const updatePenaltyPolicyRule = (policyId, body) =>
   handle(apiClient.put(`/admin/penalties/policies/${policyId}`, body));
+
+export const decideAppeal = (id, body) =>
+  handle(apiClient.post(`/admin/complaints/${id}/appeal/decide`, body));
+
+export const reopenComplaint = (id, body) =>
+  handle(apiClient.post(`/admin/complaints/${id}/reopen`, body));
+
+export const assignComplaint = (id, body) =>
+  handle(apiClient.post(`/admin/complaints/${id}/assign`, body));
+
+export const addComplaintNote = (id, body) =>
+  handle(apiClient.post(`/admin/complaints/${id}/notes`, body));
+
+export const requestComplaintInfo = (id, body) =>
+  handle(apiClient.post(`/admin/complaints/${id}/request-info`, body));
 

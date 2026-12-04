@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Alert,
   AlertDescription,
@@ -7,6 +8,13 @@ import {
   Box,
   Button,
   Divider,
+  Drawer,
+  DrawerBody,
+  DrawerCloseButton,
+  DrawerContent,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerOverlay,
   Flex,
   FormControl,
   FormErrorMessage,
@@ -42,8 +50,8 @@ import {
   FaCalendarAlt,
   FaCheckCircle,
   FaExclamationCircle,
+  FaEye,
   FaInfoCircle,
-  FaMoneyBillWave,
   FaSearch,
   FaSyncAlt,
   FaUndoAlt,
@@ -58,13 +66,16 @@ import {
   SegmentedTabs,
 } from "components/common";
 import { useAppToast } from "components/feedback";
+import ManualRefundModal from "components/refunds/ManualRefundModal";
 import { useAppSelector } from "store/hooks";
 import { selectIsOwner } from "store/slices/authSlice";
 import {
   collectCancellationFee,
+  getCancellationDetail,
   getCancellationPolicies,
   getRecentCancellations,
   publishCancellationPolicy,
+  recordCancellationManualRefund,
   saveCancellationPolicy,
   updateCancellationNote,
   waiveCancellationFee,
@@ -298,6 +309,47 @@ const isFeeActionable = (item) =>
 const isRefundAttention = (item) =>
   REFUND_ATTENTION_STATUSES.has(item?.refundStatus);
 
+const DetailRow = ({ label, value }) => (
+  <Flex justify="space-between" align="flex-start" gap={4} py={1.5}>
+    <Text fontSize="xs" color="gray.500" flexShrink={0}>
+      {label}
+    </Text>
+    <Text
+      fontSize="xs"
+      fontWeight="700"
+      color="gray.800"
+      textAlign="right"
+      wordBreak="break-word"
+    >
+      {value || "—"}
+    </Text>
+  </Flex>
+);
+
+const MoneyTile = ({ label, value, status }) => (
+  <Box p={3} borderRadius="10px" bg="gray.50" border="1px solid" borderColor="gray.100">
+    <Text fontSize="2xs" color="gray.500" fontWeight="700">
+      {label}
+    </Text>
+    <Text fontSize="md" fontWeight="900" color="gray.900" mt={1}>
+      {value}
+    </Text>
+    {status ? (
+      <Badge
+        mt={1.5}
+        colorScheme={status.colorScheme}
+        variant="subtle"
+        borderRadius="full"
+        px={2}
+        py={0.5}
+        fontSize="2xs"
+      >
+        {status.label}
+      </Badge>
+    ) : null}
+  </Box>
+);
+
 const buildPreviewItems = (bookingType, form) => {
   const rules = toRulePayload(form);
 
@@ -367,7 +419,19 @@ const buildPreviewItems = (bookingType, form) => {
 
 function CancellationManagementContent() {
   const toast = useAppToast();
+  const navigate = useNavigate();
   const isOwner = useAppSelector(selectIsOwner);
+  const currentUser = useAppSelector((state) => state.auth?.user);
+  const rawRole = String(currentUser?.role || "").toLowerCase();
+  const canRecordManualRefund =
+    isOwner ||
+    (rawRole === "admin" &&
+      Boolean(
+        currentUser?.adminPermissions?.complaints?.enabled &&
+          currentUser?.adminPermissions?.complaints?.actions?.includes(
+            "record_manual_refund"
+          )
+      ));
   const [activeTab, setActiveTab] = useState(getInitialTab);
   const [policies, setPolicies] = useState(null);
   const [forms, setForms] = useState({ instant: {}, scheduled: {} });
@@ -389,6 +453,38 @@ function CancellationManagementContent() {
   const [actionBusy, setActionBusy] = useState(false);
   const [noteModal, setNoteModal] = useState(null);
   const [noteBusy, setNoteBusy] = useState(false);
+  const [refundTarget, setRefundTarget] = useState(null);
+  const [refundBusy, setRefundBusy] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detail, setDetail] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+
+  const fetchDetail = useCallback(async (bookingId) => {
+    setDetailLoading(true);
+    setDetailError("");
+    const { data, error } = await getCancellationDetail(bookingId);
+    setDetailLoading(false);
+    if (error) {
+      setDetailError(String(error));
+      return;
+    }
+    setDetail(data?.result || null);
+  }, []);
+
+  const openDetail = useCallback(
+    (item) => {
+      setDetail(item);
+      setDetailOpen(true);
+      fetchDetail(item.bookingId);
+    },
+    [fetchDetail]
+  );
+
+  const closeDetail = () => {
+    setDetailOpen(false);
+    setDetailError("");
+  };
 
   const applyOverview = useCallback((overview, onlyType = null) => {
     if (!overview) return;
@@ -548,6 +644,11 @@ function CancellationManagementContent() {
   );
 
   const summary = listSummary || fallbackSummary;
+  const detailFeeMeta =
+    FEE_STATUS_META[detail?.feeStatus] || FEE_STATUS_META.not_collected;
+  const detailRefundMeta = REFUND_STATUS_META[detail?.refundStatus] || null;
+  const detailRefundUtr =
+    detail?.customerPayout?.utr || detail?.refund?.manualReference || "";
 
   const saveNote = useCallback(async () => {
     if (!noteModal) return;
@@ -569,9 +670,59 @@ function CancellationManagementContent() {
           : item
       )
     );
+    setDetail((prev) =>
+      prev && String(prev.bookingId) === String(noteModal.bookingId)
+        ? {
+            ...prev,
+            adminNote: savedNote,
+            adminNoteUpdatedAt: data?.result?.adminNoteUpdatedAt || prev.adminNoteUpdatedAt,
+          }
+        : prev
+    );
     toast.success("Cancellation note saved.");
     setNoteModal(null);
   }, [noteModal, toast]);
+
+  const recordRefund = useCallback(
+    async (payload) => {
+      if (!refundTarget?.bookingId) return false;
+      setRefundBusy(true);
+      const { data, error } = await recordCancellationManualRefund(
+        refundTarget.bookingId,
+        payload
+      );
+      setRefundBusy(false);
+      if (error) {
+        throw new Error(String(error));
+      }
+      const result = data?.result;
+      if (result?.requiresApproval) {
+        toast.info(
+          "Refund created and sent for Owner/Finance approval. Open Admin Payments to approve it.",
+          { title: "Approval required" }
+        );
+      } else if (result?.idempotent) {
+        toast.success("This transfer was already recorded.");
+      } else {
+        toast.success("Cancellation refund recorded.");
+      }
+      setCancellations((prev) =>
+        prev.map((item) =>
+          String(item.bookingId) === String(refundTarget.bookingId)
+            ? {
+                ...item,
+                refundStatus: result?.refund?.status || item.refundStatus,
+                refundId: result?.refund?._id || item.refundId,
+              }
+            : item
+        )
+      );
+      fetchCancellations({ page: 1 });
+      if (detailOpen) fetchDetail(refundTarget.bookingId);
+      return true;
+    },
+    [detailOpen, fetchCancellations, fetchDetail, refundTarget, toast]
+  );
 
   const filteredCancellations = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -698,6 +849,7 @@ function CancellationManagementContent() {
         status: "success",
       });
       await loadCancellations();
+      if (detailOpen) fetchDetail(confirm.bookingId);
     }
     setActionBusy(false);
     setConfirm(null);
@@ -1122,11 +1274,18 @@ function CancellationManagementContent() {
           </Alert>
         ) : null}
 
-        <Box overflowX="auto" border="1px solid" borderColor="gray.100" borderRadius="12px">
+        <Box
+          overflowX="auto"
+          border="1px solid"
+          borderColor="gray.100"
+          borderRadius="12px"
+          bg="white"
+        >
           <Table size="sm" variant="simple">
             <Thead bg="gray.50">
               <Tr>
                 <Th>Booking</Th>
+                <Th>Service</Th>
                 <Th>Fee</Th>
                 <Th>Refund</Th>
                 <Th textAlign="right">Action</Th>
@@ -1135,7 +1294,7 @@ function CancellationManagementContent() {
             <Tbody>
               {listLoading && cancellations.length === 0 ? (
                 <Tr>
-                  <Td colSpan={4} py={4}>
+                  <Td colSpan={5} py={4}>
                     <VStack align="stretch" spacing={3}>
                       <Skeleton height="16px" width="30%" />
                       <Skeleton height="16px" width="50%" />
@@ -1149,7 +1308,7 @@ function CancellationManagementContent() {
               filteredCancellations.length === 0 &&
               listPage >= listTotalPages ? (
                 <Tr>
-                  <Td colSpan={4} p={0} border="none">
+                  <Td colSpan={5} p={0} border="none">
                     <EmptyState
                       height="220px"
                       icon={FaUndoAlt}
@@ -1170,7 +1329,7 @@ function CancellationManagementContent() {
               filteredCancellations.length === 0 &&
               listPage < listTotalPages ? (
                 <Tr>
-                  <Td colSpan={4} py={6} textAlign="center" color="gray.500">
+                  <Td colSpan={5} py={6} textAlign="center" color="gray.500">
                     <Text fontSize="sm">
                       No matches in the loaded cancellations. Load more to
                       search older records.
@@ -1183,66 +1342,42 @@ function CancellationManagementContent() {
                 const feeMeta =
                   FEE_STATUS_META[item.feeStatus] || FEE_STATUS_META.not_collected;
                 const refundMeta = REFUND_STATUS_META[item.refundStatus] || null;
-                const canAct = isFeeActionable(item) && isOwner;
                 const typeLabel =
                   item.bookingType === "instant" ? "Instant" : "Scheduled";
-                const cancelledByLabel = item.cancelledBy
-                  ? titleCase(item.cancelledBy)
-                  : "System";
 
                 return (
-                  <Tr key={String(item.bookingId)} _hover={{ bg: "gray.50" }}>
+                  <Tr
+                    key={String(item.bookingId)}
+                    cursor="pointer"
+                    _hover={{ bg: "gray.50" }}
+                    onClick={() => openDetail(item)}
+                  >
                     <Td py={3.5}>
-                      <Text fontWeight="700" fontSize="sm">
+                      <Text fontWeight="800" fontSize="sm" color="teal.700">
                         #{item.bookingCode}
                       </Text>
-                      <Text
-                        fontSize="xs"
-                        color="gray.500"
-                        noOfLines={1}
-                        maxW="320px"
-                      >
-                        {item.customerName} · {item.serviceName}
+                      <Text fontSize="xs" color="gray.500" noOfLines={1} maxW="220px">
+                        {item.customerName}
                       </Text>
-                      <HStack spacing={2} mt={1.5} flexWrap="wrap">
-                        <Badge
-                          colorScheme={
-                            item.bookingType === "instant" ? "blue" : "purple"
-                          }
-                          variant="subtle"
-                          borderRadius="full"
-                          px={2}
-                          py={0.5}
-                          fontSize="2xs"
-                        >
-                          {typeLabel}
-                        </Badge>
-                        <Text fontSize="2xs" color="gray.400">
-                          {cancelledByLabel} · {formatDate(item.cancelledAt)}
-                        </Text>
-                      </HStack>
-                      {item.adminNote ? (
-                        <Text
-                          fontSize="2xs"
-                          color="gray.500"
-                          mt={1}
-                          noOfLines={1}
-                          maxW="320px"
-                        >
-                          Note: {item.adminNote}
-                        </Text>
-                      ) : null}
                     </Td>
 
-                    <Td>
+                    <Td py={3.5}>
+                      <Text fontSize="sm" fontWeight="600" noOfLines={1} maxW="260px">
+                        {item.serviceName}
+                      </Text>
+                      <Text fontSize="2xs" color="gray.500" mt={0.5}>
+                        {typeLabel} · {formatDate(item.cancelledAt)}
+                      </Text>
+                    </Td>
+
+                    <Td py={3.5}>
                       <Text
                         fontSize="sm"
                         fontWeight="700"
                         color={item.feePaise > 0 ? "gray.800" : "gray.500"}
+                        whiteSpace="nowrap"
                       >
-                        {item.feePaise > 0
-                          ? formatMoney(item.feePaise)
-                          : "No fee"}
+                        {item.feePaise > 0 ? formatMoney(item.feePaise) : "No fee"}
                       </Text>
                       <Badge
                         colorScheme={feeMeta.colorScheme}
@@ -1256,105 +1391,43 @@ function CancellationManagementContent() {
                       </Badge>
                     </Td>
 
-                    <Td>
+                    <Td py={3.5}>
                       {item.refundAmountPaise > 0 ? (
-                        <Box>
-                          <Text
-                            fontSize="sm"
-                            fontWeight="700"
-                            whiteSpace="nowrap"
-                          >
-                            {formatMoney(item.refundAmountPaise)}
-                          </Text>
-                          {refundMeta ? (
-                            <Badge
-                              colorScheme={refundMeta.colorScheme}
-                              variant="subtle"
-                              borderRadius="full"
-                              px={2}
-                              py={0.5}
-                              mt={1.5}
-                            >
-                              {refundMeta.label}
-                            </Badge>
-                          ) : null}
-                        </Box>
-                      ) : refundMeta &&
-                        item.refundStatus !== "not_required" ? (
+                        <Text fontSize="sm" fontWeight="700" whiteSpace="nowrap">
+                          {formatMoney(item.refundAmountPaise)}
+                        </Text>
+                      ) : (
+                        <Text fontSize="xs" color="gray.400">
+                          —
+                        </Text>
+                      )}
+                      {refundMeta && item.refundStatus !== "not_required" ? (
                         <Badge
                           colorScheme={refundMeta.colorScheme}
                           variant="subtle"
                           borderRadius="full"
                           px={2}
                           py={0.5}
+                          mt={1.5}
                         >
                           {refundMeta.label}
                         </Badge>
-                      ) : (
-                        <Text fontSize="xs" color="gray.400">
-                          —
-                        </Text>
-                      )}
+                      ) : null}
                     </Td>
 
-                    <Td textAlign="right">
+                    <Td textAlign="right" py={3.5}>
                       <Button
                         size="xs"
                         variant="ghost"
-                        colorScheme="blue"
-                        leftIcon={<Icon as={FaInfoCircle} />}
-                        mr={canAct ? 2 : 0}
-                        mb={canAct ? 0 : 2}
-                        onClick={() =>
-                          setNoteModal({
-                            bookingId: item.bookingId,
-                            bookingCode: item.bookingCode,
-                            note: item.adminNote || "",
-                          })
-                        }
+                        colorScheme="teal"
+                        leftIcon={<Icon as={FaEye} />}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          openDetail(item);
+                        }}
                       >
-                        Note
+                        View
                       </Button>
-                      {canAct ? (
-                        <HStack spacing={2} justify="flex-end" flexWrap="wrap">
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            colorScheme="green"
-                            leftIcon={<Icon as={FaMoneyBillWave} />}
-                            onClick={() =>
-                              setConfirm({
-                                bookingId: item.bookingId,
-                                bookingCode: item.bookingCode,
-                                feePaise: item.feePaise,
-                                action: "collect",
-                              })
-                            }
-                          >
-                            Mark collected
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            colorScheme="orange"
-                            leftIcon={<Icon as={FaUndoAlt} />}
-                            onClick={() =>
-                              setConfirm({
-                                bookingId: item.bookingId,
-                                bookingCode: item.bookingCode,
-                                feePaise: item.feePaise,
-                                action: "waive",
-                              })
-                            }
-                          >
-                            Waive
-                          </Button>
-                        </HStack>
-                      ) : (
-                        <Text fontSize="xs" color="gray.400">
-                          {isRefundAttention(item) ? "Refund review" : "—"}
-                        </Text>
-                      )}
                     </Td>
                   </Tr>
                 );
@@ -1380,6 +1453,247 @@ function CancellationManagementContent() {
           ) : null}
         </Flex>
       </SectionCard>
+
+      <Drawer
+        isOpen={detailOpen}
+        onClose={closeDetail}
+        placement="right"
+        size="md"
+      >
+        <DrawerOverlay />
+        <DrawerContent>
+          <DrawerCloseButton />
+          <DrawerHeader borderBottomWidth="1px" borderColor="gray.100">
+            <HStack spacing={2.5} pr={8} flexWrap="wrap">
+              <Box>
+                <Text fontSize="2xs" color="gray.500" fontWeight="700">
+                  Cancellation
+                </Text>
+                <Text fontSize="lg" fontWeight="900" color="gray.900">
+                  #{detail?.bookingCode || "—"}
+                </Text>
+              </Box>
+              {detailRefundMeta ? (
+                <Badge
+                  colorScheme={detailRefundMeta.colorScheme}
+                  variant="subtle"
+                  borderRadius="full"
+                  px={2.5}
+                  py={0.5}
+                >
+                  {detailRefundMeta.label}
+                </Badge>
+              ) : null}
+            </HStack>
+          </DrawerHeader>
+
+          <DrawerBody py={5}>
+            {detailLoading ? (
+              <VStack align="stretch" spacing={4}>
+                <Skeleton height="18px" width="45%" />
+                <Skeleton height="14px" width="80%" />
+                <Skeleton height="14px" width="65%" />
+                <Skeleton height="90px" width="100%" />
+              </VStack>
+            ) : detailError ? (
+              <Alert status="error" borderRadius="12px">
+                <AlertIcon />
+                <AlertDescription fontSize="sm">{detailError}</AlertDescription>
+              </Alert>
+            ) : detail ? (
+              <VStack align="stretch" spacing={5}>
+                <HStack spacing={2} flexWrap="wrap">
+                  <Badge
+                    colorScheme={
+                      detail.bookingType === "instant" ? "blue" : "purple"
+                    }
+                    variant="subtle"
+                    borderRadius="full"
+                    px={2.5}
+                    py={0.5}
+                  >
+                    {titleCase(detail.bookingType)}
+                  </Badge>
+                  <Badge
+                    colorScheme={detailFeeMeta.colorScheme}
+                    variant="subtle"
+                    borderRadius="full"
+                    px={2.5}
+                    py={0.5}
+                  >
+                    Fee: {detailFeeMeta.label}
+                  </Badge>
+                </HStack>
+
+                <Box>
+                  <Text fontSize="xs" fontWeight="800" color="gray.500" textTransform="uppercase" mb={2}>
+                    Customer & service
+                  </Text>
+                  <DetailRow label="Customer" value={detail.customerName} />
+                  <DetailRow label="Mobile" value={detail.customerMobile} />
+                  <DetailRow label="Service" value={detail.serviceName} />
+                  <DetailRow label="Scheduled" value={formatDate(detail.scheduledAt)} />
+                </Box>
+
+                <Divider />
+
+                <Box>
+                  <Text fontSize="xs" fontWeight="800" color="gray.500" textTransform="uppercase" mb={2}>
+                    Cancellation
+                  </Text>
+                  <DetailRow
+                    label="Cancelled by"
+                    value={detail.cancelledBy ? titleCase(detail.cancelledBy) : "System"}
+                  />
+                  <DetailRow label="Cancelled on" value={formatDate(detail.cancelledAt)} />
+                  <DetailRow label="Reason" value={detail.reason} />
+                </Box>
+
+                <Divider />
+
+                <SimpleGrid columns={3} spacing={2}>
+                  <MoneyTile
+                    label="Paid"
+                    value={
+                      detail.payment?.capturedPaise != null
+                        ? formatMoney(detail.payment.capturedPaise)
+                        : "—"
+                    }
+                  />
+                  <MoneyTile
+                    label="Fee"
+                    value={
+                      detail.feePaise > 0
+                        ? formatMoney(detail.feePaise)
+                        : "No fee"
+                    }
+                    status={detailFeeMeta}
+                  />
+                  <MoneyTile
+                    label="Refund"
+                    value={
+                      detail.refundAmountPaise > 0
+                        ? formatMoney(detail.refundAmountPaise)
+                        : "No refund"
+                    }
+                    status={detailRefundMeta}
+                  />
+                </SimpleGrid>
+
+                <Box>
+                  <Text fontSize="xs" fontWeight="800" color="gray.500" textTransform="uppercase" mb={2}>
+                    Refund details
+                  </Text>
+                  <DetailRow
+                    label="Status"
+                    value={detailRefundMeta?.label || "No refund required"}
+                  />
+                  {detailRefundUtr ? (
+                    <DetailRow label="UTR / reference" value={detailRefundUtr} />
+                  ) : null}
+                  {detail.payment?.refundedPaise > 0 ? (
+                    <DetailRow
+                      label="Refunded so far"
+                      value={formatMoney(detail.payment.refundedPaise)}
+                    />
+                  ) : null}
+                </Box>
+
+                <Box>
+                  <Text fontSize="xs" fontWeight="800" color="gray.500" textTransform="uppercase" mb={2}>
+                    Internal note
+                  </Text>
+                  <Text fontSize="sm" color="gray.700" lineHeight="tall">
+                    {detail.adminNote || "No internal note yet."}
+                  </Text>
+                </Box>
+              </VStack>
+            ) : null}
+          </DrawerBody>
+
+          <DrawerFooter borderTopWidth="1px" borderColor="gray.100" bg="gray.50">
+            <Flex w="100%" justify="space-between" align="center" gap={3} flexWrap="wrap">
+              <Button size="sm" variant="ghost" onClick={closeDetail}>
+                Close
+              </Button>
+              <HStack spacing={2} flexWrap="wrap" justify="flex-end">
+                {canRecordManualRefund &&
+                detail?.refundStatus === "manual_refund_required" ? (
+                  <Button
+                    size="sm"
+                    colorScheme="teal"
+                    leftIcon={<Icon as={FaUndoAlt} boxSize={3} />}
+                    onClick={() => setRefundTarget(detail)}
+                  >
+                    Record refund
+                  </Button>
+                ) : null}
+                {detail?.refundId &&
+                !["not_required", "processed"].includes(detail?.refundStatus) ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    colorScheme="teal"
+                    leftIcon={<Icon as={FaWallet} boxSize={3} />}
+                    onClick={() => navigate("/owner/admin-payments")}
+                  >
+                    Open refund
+                  </Button>
+                ) : null}
+                {isOwner && isFeeActionable(detail) ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      colorScheme="green"
+                      onClick={() =>
+                        setConfirm({
+                          bookingId: detail.bookingId,
+                          bookingCode: detail.bookingCode,
+                          feePaise: detail.feePaise,
+                          action: "collect",
+                        })
+                      }
+                    >
+                      Mark collected
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      colorScheme="orange"
+                      onClick={() =>
+                        setConfirm({
+                          bookingId: detail.bookingId,
+                          bookingCode: detail.bookingCode,
+                          feePaise: detail.feePaise,
+                          action: "waive",
+                        })
+                      }
+                    >
+                      Waive
+                    </Button>
+                  </>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  colorScheme="blue"
+                  leftIcon={<Icon as={FaInfoCircle} boxSize={3} />}
+                  onClick={() =>
+                    setNoteModal({
+                      bookingId: detail.bookingId,
+                      bookingCode: detail.bookingCode,
+                      note: detail.adminNote || "",
+                    })
+                  }
+                >
+                  Note
+                </Button>
+              </HStack>
+            </Flex>
+          </DrawerFooter>
+        </DrawerContent>
+      </Drawer>
 
       <ConfirmDialog
         isOpen={Boolean(confirm)}
@@ -1450,6 +1764,16 @@ function CancellationManagementContent() {
           </ModalFooter>
         </ModalContent>
       </Modal>
+
+      <ManualRefundModal
+        isOpen={Boolean(refundTarget)}
+        onClose={() => (refundBusy ? null : setRefundTarget(null))}
+        onConfirm={recordRefund}
+        amountPaise={Number(refundTarget?.refundAmountPaise || 0)}
+        title={`Record cancellation refund · #${refundTarget?.bookingCode || ""}`}
+        subtitle="Only record this after the customer has actually received the transfer."
+        isSubmitting={refundBusy}
+      />
     </VStack>
   );
 }

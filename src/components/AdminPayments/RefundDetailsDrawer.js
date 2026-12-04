@@ -154,10 +154,17 @@ export default function RefundDetailsDrawer({
   isOpen,
   onClose,
   refund,
+  payout,
   busyAction,
+  canApprove = true,
+  canRecord = true,
+  canManage = true,
+  onVerify,
   onApprove,
   onRetry,
   onSendPayout,
+  onApprovePayout,
+  onRecordTransfer,
 }) {
   const toast = useAppToast();
   const [copiedKey, setCopiedKey] = useState("");
@@ -173,12 +180,21 @@ export default function RefundDetailsDrawer({
   const bookingId = getRefundBookingId(refund);
   const paymentId = getRefundPaymentId(refund);
   const customerId = getRefundCustomerId(refund);
-  const awaitingApproval = Boolean(refund.awaitingApproval);
-  const processed =
-    String(refund.status || "").toLowerCase() === "processed";
-  const failed = String(refund.status || "").toLowerCase() === "failed";
-  const canRetry = isRefundRetryable(refund);
-  const canSendPayout = isRefundPayoutEligible(refund);
+  const statusKey = String(refund.status || "").toLowerCase();
+  const awaitingApproval =
+    Boolean(refund.awaitingApproval) || statusKey === "verified";
+  const isManual = refund.rail === "manual_bank";
+  const processed = statusKey === "processed";
+  const failed = ["failed", "unrefundable_source"].includes(statusKey);
+
+  const canVerify = canManage && statusKey === "draft";
+  const canRetry = canApprove && isRefundRetryable(refund);
+  const canSendPayout = canManage && isRefundPayoutEligible(refund) && !payout;
+  const payoutStatus = String(payout?.status || "").toLowerCase();
+  const canApprovePayout =
+    Boolean(payout) && payoutStatus === "pending_approval" && canApprove;
+  const canRecordTransfer =
+    canRecord && Boolean(payout) && payoutStatus === "approved";
   const attempts = Number(refund.attempts || 0);
 
   const copy = (value, key, label) => {
@@ -369,7 +385,7 @@ export default function RefundDetailsDrawer({
                   title="Approval"
                   detail={
                     awaitingApproval
-                      ? "Waiting for a second owner approval before execution."
+                      ? "Waiting for Owner/Finance approval before execution."
                       : "Approved and cleared for execution."
                   }
                   state={awaitingApproval ? "active" : "done"}
@@ -552,6 +568,30 @@ export default function RefundDetailsDrawer({
               Close
             </Button>
             <HStack spacing={2} flexWrap="wrap" justify="flex-end">
+              {canApprovePayout ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  colorScheme="blue"
+                  leftIcon={<Icon as={FaShieldAlt} boxSize={3} />}
+                  isLoading={busyAction === "approve_payout"}
+                  onClick={() => onApprovePayout(payout)}
+                >
+                  Approve payout
+                </Button>
+              ) : null}
+              {canRecordTransfer ? (
+                <Button
+                  size="sm"
+                  bg="#008080"
+                  color="white"
+                  _hover={{ bg: "#006666" }}
+                  leftIcon={<Icon as={FaPaperPlane} boxSize={3} />}
+                  onClick={() => onRecordTransfer(payout)}
+                >
+                  Record transfer
+                </Button>
+              ) : null}
               {canSendPayout ? (
                 <Button
                   size="sm"
@@ -575,7 +615,19 @@ export default function RefundDetailsDrawer({
                   Retry
                 </Button>
               ) : null}
-              {awaitingApproval ? (
+              {canVerify ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  colorScheme="blue"
+                  leftIcon={<Icon as={FaShieldAlt} boxSize={3} />}
+                  isLoading={busyAction === "verify"}
+                  onClick={() => onVerify(refund)}
+                >
+                  Verify refund
+                </Button>
+              ) : null}
+              {awaitingApproval && canApprove ? (
                 <Button
                   size="sm"
                   bg="#008080"
@@ -587,6 +639,12 @@ export default function RefundDetailsDrawer({
                 >
                   Approve refund
                 </Button>
+              ) : null}
+              {isManual && !processed ? (
+                <Text fontSize="2xs" color="gray.500" fontStyle="italic">
+                  Record the bank transfer from Admin Payments or Cancellation
+                  Management after the money is sent.
+                </Text>
               ) : null}
             </HStack>
           </Flex>

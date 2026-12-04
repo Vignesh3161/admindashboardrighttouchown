@@ -48,6 +48,7 @@ import {
   ModalHeader,
   ModalCloseButton,
   ModalBody,
+  ModalFooter,
   Tooltip,
   Avatar,
   Divider,
@@ -94,13 +95,24 @@ import {
   approvePenaltyReversal,
   rejectPenaltyReversal,
   recommendPenalty,
+  applyPenaltyDirect,
   approvePenalty,
   rejectPenalty,
   waivePenalty,
   listRefunds,
+  verifyRefund,
   approveRefund,
+  rejectRefund,
+  executeRefund,
   retryRefund,
+  recordComplaintManualRefund,
+  addComplaintNote,
+  requestComplaintInfo,
+  decideAppeal,
+  reopenComplaint,
+  assignComplaint,
 } from "api/refundsComplaints";
+import { listPrivilegedUsers } from "api/adminUsers";
 import { useAppSelector } from "store/hooks";
 import { ADMIN_COMPLAINT_EVENT, ADMIN_FINANCE_EVENT } from "hooks/useAdminSocket";
 import { useAdminLiveSync } from "hooks/useAdminLiveSync";
@@ -157,6 +169,8 @@ export default function ComplaintManagement() {
   };
   const canManageComplaints = hasPerm("manage_complaints");
   const canAdjudicatePenalties = hasPerm("adjudicate_penalties");
+  const canRecordManualRefund = hasPerm("record_manual_refund");
+  const canApproveRefund = isOwner || rawRole === "finance_approver";
 
   const [activeTab, setActiveTab] = useState(0);
   const [complaints, setComplaints] = useState([]);
@@ -183,6 +197,8 @@ export default function ComplaintManagement() {
   const [selectedComplaint, setSelectedComplaint] = useState(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
+  const [adminTeam, setAdminTeam] = useState([]);
+  const [assignedAdminId, setAssignedAdminId] = useState("");
 
   // Action state in drawer
   const [resolutionNote, setResolutionNote] = useState("");
@@ -191,7 +207,26 @@ export default function ComplaintManagement() {
   const [reversalNote, setReversalNote] = useState("");
   const [penaltyAmount, setPenaltyAmount] = useState("");
   const [penaltyReason, setPenaltyReason] = useState("");
+  const [penaltyNote, setPenaltyNote] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Manual refund modal
+  const [isRefundModalOpen, setIsRefundModalOpen] = useState(false);
+  const [isRefundSubmitting, setIsRefundSubmitting] = useState(false);
+  const [refundForm, setRefundForm] = useState({
+    amount: "",
+    faultParty: "technician",
+    destinationType: "bank",
+    accountName: "",
+    accountNumber: "",
+    ifscCode: "",
+    vpa: "",
+    utr: "",
+    payoutMode: "NEFT",
+    proofUrl: "",
+    transferDate: "",
+    note: "",
+  });
 
   // Evidence Image Modal
   const [previewImage, setPreviewImage] = useState(null);
@@ -341,6 +376,28 @@ export default function ComplaintManagement() {
   }, [loadAllData]);
 
   useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = apiData(await listPrivilegedUsers()) || {};
+        const users = data.result || data.users || [];
+        if (!cancelled) {
+          setAdminTeam(
+            users.filter((u) =>
+              ["admin", "owner"].includes(String(u.role || "").toLowerCase())
+            )
+          );
+        }
+      } catch {
+        if (!cancelled) setAdminTeam([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     if (searchTerm === debouncedSearch) return undefined;
     const timeout = setTimeout(() => {
       setDebouncedSearch(searchTerm.trim());
@@ -398,9 +455,10 @@ export default function ComplaintManagement() {
         status.startsWith("resolved") ? sum + (count || 0) : sum,
       0
     );
-    const pendingRefunds = refunds.filter(
-      (r) => (r.status || "").toLowerCase() === "pending"
-    ).length;
+    const pendingRefunds = refunds.filter((r) => {
+      const status = (r.status || "draft").toLowerCase();
+      return !["processed", "abandoned", "rejected", "cancelled"].includes(status);
+    }).length;
 
     return {
       total,
@@ -420,15 +478,52 @@ export default function ComplaintManagement() {
       setReversalNote("");
       setPenaltyAmount("");
       setPenaltyReason("");
+      setPenaltyNote("");
+      setAssignedAdminId("");
 
       const data = apiData(await getComplaintDetail(item._id)) || {};
       const result = data.result || {};
       const report = result.report || data.report || result.complaint || data.complaint;
+      const defaults = result.defaults || data.defaults || {};
       if (report) {
         setSelectedComplaint({
           ...report,
           booking: result.booking || data.booking,
           reserveHolds: result.reserveHolds || data.reserveHolds,
+          refund: result.refund || data.refund || report.refundId || null,
+          customerPayout: result.customerPayout || data.customerPayout || null,
+          payment: result.payment || data.payment || null,
+          defaults,
+        });
+        setFaultParty(defaults.faultParty || report.faultParty || "technician");
+        setAssignedAdminId(
+          report.assignedAdminId?._id || report.assignedAdminId || ""
+        );
+        setPenaltyAmount(
+          defaults.penaltyAmountPaise
+            ? String(defaults.penaltyAmountPaise / 100)
+            : ""
+        );
+        const payoutDestination = result.customerPayout?.destination || {};
+        const suggestedRefundPaise =
+          (result.refund || data.refund)?.netRefundPaise ??
+          defaults.refundAmountPaise ??
+          0;
+        setRefundForm({
+          amount: suggestedRefundPaise
+            ? String(suggestedRefundPaise / 100)
+            : "",
+          faultParty: defaults.faultParty || report.faultParty || "technician",
+          destinationType: payoutDestination.type === "vpa" ? "upi" : "bank",
+          accountName: payoutDestination.accountName || "",
+          accountNumber: payoutDestination.accountNumber || "",
+          ifscCode: payoutDestination.ifscCode || "",
+          vpa: payoutDestination.vpa || "",
+          utr: defaults.utr || "",
+          payoutMode: "NEFT",
+          proofUrl: "",
+          transferDate: "",
+          note: "",
         });
       } else {
         setSelectedComplaint(item);
@@ -551,43 +646,81 @@ export default function ComplaintManagement() {
     }
   };
 
-  // Approve Penalty (Owner or Admin with adjudicate_penalties)
+  // Approve & Apply Penalty (Owner only)
   const handleApprovePenalty = async () => {
-    if (!canAdjudicatePenalties) {
-      toast.error("Penalty adjudication permission required to approve penalty deduction");
+    if (!isOwner) {
+      toast.error("Owner authorization required to apply a penalty");
       return;
     }
     try {
       setIsSubmitting(true);
       apiData(
         await approvePenalty(selectedComplaint._id, {
-          note: reversalNote || "Owner approved penalty",
+          note: penaltyNote || "Owner approved and applied penalty",
         })
       );
-      toast.success("Penalty approved and applied to technician wallet");
+      toast.success("Penalty applied to technician wallet");
       setIsDrawerOpen(false);
       loadAllData(true);
     } catch (err) {
-      toast.error(err?.message || "Failed to approve penalty");
+      toast.error(err?.message || "Failed to apply penalty");
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // Waive Penalty (Cancel before deduction — Owner or Admin with adjudicate_penalties)
+  // Owner can apply a penalty directly without an Admin recommendation first.
+  const handleApplyPenaltyDirect = async () => {
+    if (!isOwner) {
+      toast.error("Owner authorization required to apply a penalty");
+      return;
+    }
+    const amount =
+      penaltyAmount ||
+      (selectedComplaint?.defaults?.penaltyAmountPaise
+        ? String(selectedComplaint.defaults.penaltyAmountPaise / 100)
+        : "");
+    if (!amount || Number(amount) <= 0) {
+      toast.error("Enter a valid penalty amount in ₹");
+      return;
+    }
+    try {
+      setIsSubmitting(true);
+      const data = apiData(
+        await applyPenaltyDirect(selectedComplaint._id, {
+          amountPaise: Math.round(Number(amount) * 100),
+          note:
+            penaltyNote ||
+            penaltyReason ||
+            "Owner applied penalty directly after review",
+        })
+      );
+      toast.success(data?.message || "Penalty applied to technician wallet");
+      setPenaltyAmount("");
+      setPenaltyReason("");
+      setIsDrawerOpen(false);
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to apply penalty");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Waive Penalty (Owner only)
   const handleWaivePenalty = async () => {
-    if (!canAdjudicatePenalties) {
-      toast.error("Penalty adjudication permission required to waive penalty");
+    if (!isOwner) {
+      toast.error("Owner authorization required to waive a penalty");
       return;
     }
     try {
       setIsSubmitting(true);
       apiData(
         await waivePenalty(selectedComplaint._id, {
-          note: reversalNote || "Owner waived penalty",
+          note: penaltyNote || "Owner waived penalty",
         })
       );
-      toast.success("Penalty has been waived (cancelled without deduction)");
+      toast.success("Penalty waived without deduction");
       setIsDrawerOpen(false);
       loadAllData(true);
     } catch (err) {
@@ -597,17 +730,17 @@ export default function ComplaintManagement() {
     }
   };
 
-  // Reject Penalty (Owner or Admin with adjudicate_penalties)
+  // Reject Penalty (Owner only)
   const handleRejectPenalty = async () => {
-    if (!canAdjudicatePenalties) {
-      toast.error("Penalty adjudication permission required to reject penalty");
+    if (!isOwner) {
+      toast.error("Owner authorization required to reject a penalty");
       return;
     }
     try {
       setIsSubmitting(true);
       apiData(
         await rejectPenalty(selectedComplaint._id, {
-          note: reversalNote || "Owner rejected penalty",
+          note: penaltyNote || "Owner rejected penalty",
         })
       );
       toast.success("Penalty proposal rejected and dismissed");
@@ -615,6 +748,41 @@ export default function ComplaintManagement() {
       loadAllData(true);
     } catch (err) {
       toast.error(err?.message || "Failed to reject penalty");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Admin recommendation: one click sends the prefilled penalty to Owner
+  const handleRecommendPenaltyToOwner = async () => {
+    if (!canAdjudicatePenalties) {
+      toast.error("Penalty adjudication permission required to recommend a penalty");
+      return;
+    }
+    const amount = penaltyAmount || (selectedComplaint?.defaults?.penaltyAmountPaise
+      ? String(selectedComplaint.defaults.penaltyAmountPaise / 100)
+      : "");
+    if (!amount || Number(amount) <= 0) {
+      toast.error("Enter a valid penalty amount in ₹");
+      return;
+    }
+    if (!penaltyNote.trim()) {
+      toast.error("Provide a reason for the penalty recommendation");
+      return;
+    }
+    try {
+      setIsSubmitting(true);
+      apiData(
+        await recommendPenalty(selectedComplaint._id, {
+          amountPaise: Math.round(Number(amount) * 100),
+          note: penaltyNote,
+        })
+      );
+      toast.success("Penalty recommended to Owner");
+      setIsDrawerOpen(false);
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to recommend penalty");
     } finally {
       setIsSubmitting(false);
     }
@@ -672,17 +840,47 @@ export default function ComplaintManagement() {
   };
 
   // Refund Actions
+  const handleVerifySingleRefund = async (refundId) => {
+    try {
+      apiData(await verifyRefund(refundId, { note: "Verified from complaint management" }));
+      toast.success("Refund verified and ready for approval");
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to verify refund");
+    }
+  };
+
   const handleApproveSingleRefund = async (refundId) => {
-    if (!isOwner) {
-      toast.error("Owner credentials required to approve customer refunds");
+    if (!canApproveRefund) {
+      toast.error("Owner or Finance Approver credentials required to approve refunds");
       return;
     }
     try {
       apiData(await approveRefund(refundId, user?.id || user?._id || "owner"));
-      toast.success("Refund approved and scheduled for bank transfer");
+      toast.success("Refund approved");
       loadAllData(true);
     } catch (err) {
       toast.error(err?.message || "Failed to approve refund");
+    }
+  };
+
+  const handleRejectSingleRefund = async (refundId) => {
+    try {
+      apiData(await rejectRefund(refundId, { reason: "Rejected from complaint management" }));
+      toast.success("Refund rejected");
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to reject refund");
+    }
+  };
+
+  const handleExecuteSingleRefund = async (refundId) => {
+    try {
+      apiData(await executeRefund(refundId, {}));
+      toast.success("Refund sent to Razorpay for processing");
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to execute refund");
     }
   };
 
@@ -693,6 +891,184 @@ export default function ComplaintManagement() {
       loadAllData(true);
     } catch (err) {
       toast.error(err?.message || "Failed to retry refund");
+    }
+  };
+
+  const updateRefundForm = (key, value) =>
+    setRefundForm((prev) => ({ ...prev, [key]: value }));
+
+  const openManualRefundModal = () => {
+    const defaults = selectedComplaint?.defaults || {};
+    setRefundForm((prev) => ({
+      ...prev,
+      amount: prev.amount ||
+        (defaults.refundAmountPaise ? String(defaults.refundAmountPaise / 100) : ""),
+      faultParty: prev.faultParty || defaults.faultParty || "technician",
+    }));
+    setIsRefundModalOpen(true);
+  };
+
+  const handleRecordManualRefund = async () => {
+    if (!selectedComplaint?._id) return;
+    const amountPaise = Math.round(Number(refundForm.amount) * 100);
+    if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
+      toast.error("Enter a valid refund amount in ₹");
+      return;
+    }
+    if (!refundForm.utr.trim()) {
+      toast.error("UTR / transaction reference is required");
+      return;
+    }
+    if (!refundForm.proofUrl.trim()) {
+      toast.error("Transfer proof URL is required");
+      return;
+    }
+    const destination =
+      refundForm.destinationType === "upi"
+        ? { type: "vpa", vpa: refundForm.vpa.trim() }
+        : {
+            type: "bank",
+            accountName: refundForm.accountName.trim(),
+            accountNumber: refundForm.accountNumber.trim(),
+            ifscCode: refundForm.ifscCode.trim().toUpperCase(),
+          };
+    if (
+      refundForm.destinationType === "upi" &&
+      !destination.vpa
+    ) {
+      toast.error("Enter the customer UPI ID");
+      return;
+    }
+    if (
+      refundForm.destinationType === "bank" &&
+      (!destination.accountName || !destination.accountNumber || !destination.ifscCode)
+    ) {
+      toast.error("Enter the customer bank account name, number, and IFSC");
+      return;
+    }
+
+    try {
+      setIsRefundSubmitting(true);
+      const data = apiData(
+        await recordComplaintManualRefund(selectedComplaint._id, {
+          amountPaise,
+          faultParty: refundForm.faultParty,
+          destination,
+          utr: refundForm.utr.trim().toUpperCase(),
+          payoutMode: refundForm.payoutMode,
+          proofUrl: refundForm.proofUrl.trim(),
+          transferDate: refundForm.transferDate || null,
+          note: refundForm.note.trim() || null,
+        })
+      );
+      if (data?.result?.requiresApproval) {
+        toast.info(
+          "Refund created and sent for approval. Open Admin Payments to approve it.",
+          { title: "Approval required" }
+        );
+      } else {
+        toast.success("Manual refund recorded. Complaint resolved after bank transfer.");
+      }
+      setIsRefundModalOpen(false);
+      setIsDrawerOpen(false);
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to record manual refund");
+    } finally {
+      setIsRefundSubmitting(false);
+    }
+  };
+
+  // Investigation / lifecycle actions
+  const handleAddInternalNote = async () => {
+    if (!resolutionNote.trim()) {
+      toast.error("Write a note before saving");
+      return;
+    }
+    try {
+      setIsSubmitting(true);
+      apiData(await addComplaintNote(selectedComplaint._id, { note: resolutionNote }));
+      toast.success("Internal note added");
+      setResolutionNote("");
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to add note");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRequestInfo = async () => {
+    if (!resolutionNote.trim()) {
+      toast.error("Describe the information required");
+      return;
+    }
+    try {
+      setIsSubmitting(true);
+      apiData(await requestComplaintInfo(selectedComplaint._id, { note: resolutionNote }));
+      toast.success("Additional information requested from customer");
+      setIsDrawerOpen(false);
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to request information");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDecideAppeal = async (decision) => {
+    try {
+      setIsSubmitting(true);
+      apiData(
+        await decideAppeal(selectedComplaint._id, {
+          decision,
+          note: resolutionNote || `Appeal ${decision} by Owner`,
+        })
+      );
+      toast.success(`Appeal ${decision}`);
+      setIsDrawerOpen(false);
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to decide appeal");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleReopenComplaint = async () => {
+    try {
+      setIsSubmitting(true);
+      apiData(
+        await reopenComplaint(selectedComplaint._id, {
+          reason: resolutionNote || "Reopened for further investigation",
+        })
+      );
+      toast.success("Complaint reopened");
+      setIsDrawerOpen(false);
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to reopen complaint");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleAssignComplaint = async () => {
+    if (!assignedAdminId) {
+      toast.error("Select a team member to assign this complaint");
+      return;
+    }
+    try {
+      setIsSubmitting(true);
+      apiData(
+        await assignComplaint(selectedComplaint._id, { assignedAdminId })
+      );
+      toast.success("Complaint assigned");
+      loadAllData(true);
+    } catch (err) {
+      toast.error(err?.message || "Failed to assign complaint");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -939,12 +1315,16 @@ export default function ComplaintManagement() {
                         py={0.5}
                         borderRadius="md"
                         colorScheme={
-                          c.penaltyStatus === "applied"
+                          ["applied", "partially_reversed"].includes(c.penaltyStatus)
                             ? "red"
-                            : c.penaltyStatus === "reversed"
+                            : ["reversed", "waived"].includes(c.penaltyStatus)
                             ? "green"
-                            : c.penaltyStatus?.includes("recommended")
+                            : ["reversal_recommended", "pending_owner_approval"].includes(
+                                c.penaltyStatus
+                              )
                             ? "purple"
+                            : c.penaltyStatus === "pending_investigation"
+                            ? "orange"
                             : "gray"
                         }
                       >
@@ -1053,9 +1433,29 @@ export default function ComplaintManagement() {
           <Tbody>
             {refunds.map((r) => {
               const rId = r._id || r.id;
+              const status = (r.status || "draft").toLowerCase();
+              const rail = r.rail || (r.providerRefundId ? "razorpay_reverse" : "manual_bank");
+              const isManual = rail === "manual_bank";
               const bookingId = r.bookingId?._id || r.bookingId || "—";
-              const isPending = (r.status || "").toLowerCase() === "pending";
-              const isFailed = (r.status || "").toLowerCase() === "failed";
+              const reportId = r.reportId?._id || r.reportId;
+              const customer = r.customerId || r.userId;
+              const customerName = customer
+                ? `${customer.fname || ""} ${customer.lname || ""}`.trim() ||
+                  customer.mobileNumber ||
+                  "Customer"
+                : r.customerName || "Customer";
+              const amountPaise =
+                r.netRefundPaise ?? r.amountPaise ?? (Number(r.amount) || 0) * 100;
+              const statusScheme =
+                status === "processed"
+                  ? "green"
+                  : ["failed", "rejected", "abandoned"].includes(status)
+                  ? "red"
+                  : ["draft", "verified"].includes(status)
+                  ? "purple"
+                  : status === "manual_review"
+                  ? "orange"
+                  : "blue";
 
               return (
                 <Tr key={rId} _hover={{ bg: isDark ? "gray.750" : "gray.50" }}>
@@ -1067,21 +1467,28 @@ export default function ComplaintManagement() {
                       <Text fontSize="3xs" color="gray.400" fontFamily="mono">
                         Booking: #{String(bookingId).slice(-8)}
                       </Text>
+                      <Badge
+                        colorScheme={isManual ? "teal" : "blue"}
+                        variant="subtle"
+                        fontSize="3xs"
+                      >
+                        {isManual ? "Manual bank transfer" : "Razorpay reverse"}
+                      </Badge>
                     </VStack>
                   </Td>
 
                   <Td py={3.5}>
                     <Text fontSize="xs" fontWeight="700">
-                      {r.customerName || r.userId?.fname || "Customer"}
+                      {customerName}
                     </Text>
                     <Text fontSize="3xs" color="gray.500">
-                      {r.customerPhone || r.userId?.mobileNumber || ""}
+                      {customer?.mobileNumber || r.customerPhone || ""}
                     </Text>
                   </Td>
 
                   <Td py={3.5}>
                     <Text fontSize="xs" fontWeight="800" color="green.600">
-                      {formatINR(r.amount || (r.amountPaise ? r.amountPaise / 100 : 0))}
+                      {formatINR(amountPaise / 100)}
                     </Text>
                   </Td>
 
@@ -1093,14 +1500,8 @@ export default function ComplaintManagement() {
 
                   <Td py={3.5}>
                     <StatusBadge
-                      colorScheme={
-                        r.status === "completed" || r.status === "approved"
-                          ? "green"
-                          : r.status === "failed"
-                          ? "red"
-                          : "orange"
-                      }
-                      label={r.status || "pending"}
+                      colorScheme={statusScheme}
+                      label={status.replace(/_/g, " ")}
                       variant="subtle"
                     />
                   </Td>
@@ -1111,7 +1512,18 @@ export default function ComplaintManagement() {
 
                   <Td py={3.5} textAlign="right">
                     <HStack spacing={1.5} justify="flex-end">
-                      {isPending && isOwner && (
+                      {status === "draft" && canManageComplaints && (
+                        <Button
+                          size="xs"
+                          colorScheme="purple"
+                          variant="outline"
+                          borderRadius="8px"
+                          onClick={() => handleVerifySingleRefund(rId)}
+                        >
+                          Verify
+                        </Button>
+                      )}
+                      {status === "verified" && canApproveRefund && (
                         <Button
                           size="xs"
                           colorScheme="green"
@@ -1119,10 +1531,43 @@ export default function ComplaintManagement() {
                           leftIcon={<FaCheck size={10} />}
                           onClick={() => handleApproveSingleRefund(rId)}
                         >
-                          Approve Refund
+                          Approve
                         </Button>
                       )}
-                      {isFailed && (
+                      {status === "approved" && !isManual && (
+                        <Button
+                          size="xs"
+                          colorScheme="blue"
+                          borderRadius="8px"
+                          onClick={() => handleExecuteSingleRefund(rId)}
+                        >
+                          Send to Razorpay
+                        </Button>
+                      )}
+                      {["approved", "manual_review", "initiated", "retrying"].includes(status) &&
+                        isManual &&
+                        reportId && (
+                          <Button
+                            size="xs"
+                            colorScheme="teal"
+                            borderRadius="8px"
+                            leftIcon={<FaMoneyBillWave size={10} />}
+                            onClick={() => openComplaintDrawer({ _id: reportId })}
+                          >
+                            Record Transfer
+                          </Button>
+                        )}
+                      {["draft", "verified"].includes(status) && canManageComplaints && (
+                        <IconButton
+                          size="xs"
+                          variant="ghost"
+                          colorScheme="red"
+                          icon={<FaTimes size={10} />}
+                          onClick={() => handleRejectSingleRefund(rId)}
+                          aria-label="Reject refund"
+                        />
+                      )}
+                      {status === "failed" && (
                         <IconButton
                           size="xs"
                           variant="outline"
@@ -1667,6 +2112,98 @@ export default function ComplaintManagement() {
                   </SimpleGrid>
                 </Box>
 
+                {/* Customer Refund Status */}
+                <Box
+                  p={4}
+                  borderRadius="xl"
+                  bg={isDark ? "gray.850" : "green.50"}
+                  border="1px solid"
+                  borderColor="green.200"
+                >
+                  <Flex justify="space-between" align="center" mb={2}>
+                    <HStack spacing={2}>
+                      <Icon as={FaMoneyBillWave} color="green.600" />
+                      <Text fontSize="xs" fontWeight="800" color="green.800" textTransform="uppercase">
+                        Customer Refund
+                      </Text>
+                    </HStack>
+                    {selectedComplaint.refund?.status && (
+                      <Badge
+                        colorScheme={
+                          selectedComplaint.refund.status === "processed"
+                            ? "green"
+                            : ["failed", "rejected", "abandoned"].includes(
+                                selectedComplaint.refund.status
+                              )
+                            ? "red"
+                            : "orange"
+                        }
+                      >
+                        {String(selectedComplaint.refund.status).replace(/_/g, " ").toUpperCase()}
+                      </Badge>
+                    )}
+                  </Flex>
+                  <SimpleGrid columns={2} spacing={2} fontSize="xs" mb={3}>
+                    <Box>
+                      <Text color="gray.500">Refund Amount:</Text>
+                      <Text fontWeight="800" color="green.700">
+                        {formatINR(
+                          (selectedComplaint.refund?.netRefundPaise ??
+                            selectedComplaint.defaults?.refundAmountPaise ??
+                            0) / 100
+                        )}
+                      </Text>
+                    </Box>
+                    <Box>
+                      <Text color="gray.500">Rail:</Text>
+                      <Text fontWeight="700">
+                        {selectedComplaint.refund?.rail === "razorpay_reverse"
+                          ? "Razorpay reverse"
+                          : "Manual bank transfer"}
+                      </Text>
+                    </Box>
+                    {selectedComplaint.defaults?.utr && (
+                      <Box>
+                        <Text color="gray.500">UTR / Reference:</Text>
+                        <Text fontWeight="700" fontFamily="mono">
+                          {selectedComplaint.defaults.utr}
+                        </Text>
+                      </Box>
+                    )}
+                    {selectedComplaint.customerPayout?.status && (
+                      <Box>
+                        <Text color="gray.500">Payout Status:</Text>
+                        <Text fontWeight="700">
+                          {String(selectedComplaint.customerPayout.status).replace(/_/g, " ")}
+                        </Text>
+                      </Box>
+                    )}
+                  </SimpleGrid>
+                  {selectedComplaint.refund?.status === "processed" ? (
+                    <Alert status="success" borderRadius="md" py={2}>
+                      <AlertIcon />
+                      <Text fontSize="xs">
+                        Refund transferred to the customer. The complaint resolves automatically after the UTR is recorded.
+                      </Text>
+                    </Alert>
+                  ) : canRecordManualRefund &&
+                    ["open", "under_review"].includes(selectedComplaint.status) ? (
+                    <Button
+                      size="sm"
+                      colorScheme="green"
+                      borderRadius="md"
+                      leftIcon={<FaMoneyBillWave size={12} />}
+                      onClick={openManualRefundModal}
+                    >
+                      Record Manual Refund
+                    </Button>
+                  ) : (
+                    <Text fontSize="2xs" color="gray.500" fontStyle="italic">
+                      Owner or an admin with &quot;record manual refund&quot; permission can record the transfer.
+                    </Text>
+                  )}
+                </Box>
+
                 {/* Penalty Lifecycle & Reversal Section */}
                 {selectedComplaint.penaltyStatus && selectedComplaint.penaltyStatus !== "none" ? (
                   <Box
@@ -1722,30 +2259,45 @@ export default function ComplaintManagement() {
                       )}
                     </SimpleGrid>
 
-                    {/* Pending Penalty Decision (Owner / Admin) */}
-                    {(selectedComplaint.penaltyStatus === "recommended" ||
-                      selectedComplaint.penaltyStatus === "pending_approval") && (
+                    {/* Pending Penalty Decision (Owner applies/waives in one click) */}
+                    {["pending_investigation", "pending_owner_approval"].includes(
+                      selectedComplaint.penaltyStatus
+                    ) && (
                       <VStack align="stretch" spacing={2.5} mt={3} pt={3} borderTop="1px dashed" borderColor="purple.300">
                         <Alert status="warning" borderRadius="md" py={2}>
                           <AlertIcon />
                           <Box>
                             <Text fontSize="xs" fontWeight="bold">
-                              Penalty Pending Approval: {formatINR((selectedComplaint.policyAmountPaise || selectedComplaint.recommendedPenaltyPaise || 0) / 100)}
+                              Penalty Pending Decision: {formatINR((selectedComplaint.policyAmountPaise || selectedComplaint.recommendedPenaltyPaise || 0) / 100)}
                             </Text>
                             <Text fontSize="2xs" color="gray.600">
-                              {selectedComplaint.penaltyRecommendationNote || "Automated policy infraction recommended for adjudication."}
+                              {selectedComplaint.penaltyRecommendationNote ||
+                                (isOwner
+                                  ? "You can apply or waive this penalty now."
+                                  : "Recommend this penalty to the Owner for a decision.")}
                             </Text>
                           </Box>
                         </Alert>
+                        {!isOwner && (
+                          <Input
+                            size="sm"
+                            type="number"
+                            placeholder="Penalty amount in ₹"
+                            value={penaltyAmount}
+                            onChange={(e) => setPenaltyAmount(e.target.value)}
+                            borderRadius="md"
+                            bg={isDark ? "gray.900" : "white"}
+                          />
+                        )}
                         <Textarea
                           size="sm"
-                          placeholder="Adjudication note (optional reason for waiving / approving)..."
-                          value={reversalNote}
-                          onChange={(e) => setReversalNote(e.target.value)}
+                          placeholder="Decision note (reason for applying / waiving)..."
+                          value={penaltyNote}
+                          onChange={(e) => setPenaltyNote(e.target.value)}
                           borderRadius="md"
                           bg={isDark ? "gray.900" : "white"}
                         />
-                        {canAdjudicatePenalties ? (
+                        {isOwner ? (
                           <HStack spacing={2}>
                             <Button
                               flex={1}
@@ -1755,7 +2307,7 @@ export default function ComplaintManagement() {
                               isLoading={isSubmitting}
                               onClick={handleApprovePenalty}
                             >
-                              Approve &amp; Debit
+                              Apply Penalty
                             </Button>
                             <Button
                               flex={1}
@@ -1766,7 +2318,7 @@ export default function ComplaintManagement() {
                               isLoading={isSubmitting}
                               onClick={handleWaivePenalty}
                             >
-                              Waive (Cancel Penalty)
+                              Waive
                             </Button>
                             <Button
                               size="sm"
@@ -1779,16 +2331,32 @@ export default function ComplaintManagement() {
                               Reject
                             </Button>
                           </HStack>
+                        ) : canAdjudicatePenalties &&
+                          selectedComplaint.penaltyStatus === "pending_investigation" ? (
+                          <Button
+                            size="sm"
+                            colorScheme="purple"
+                            borderRadius="md"
+                            isLoading={isSubmitting}
+                            onClick={handleRecommendPenaltyToOwner}
+                          >
+                            Recommend to Owner
+                          </Button>
                         ) : (
                           <Text fontSize="2xs" color="gray.500" fontStyle="italic">
-                            Penalty adjudication permission is required to approve or waive this penalty.
+                            {selectedComplaint.penaltyStatus === "pending_owner_approval"
+                              ? "Awaiting Owner decision. Only the Owner can apply or waive this penalty."
+                              : "Owner authorization or penalty adjudication permission is required."}
                           </Text>
                         )}
                       </VStack>
                     )}
 
                     {/* Recommend Reversal (Owner or Admin with adjudicate_penalties) */}
-                    {canAdjudicatePenalties && selectedComplaint.penaltyStatus === "applied" && (
+                    {canAdjudicatePenalties &&
+                      ["applied", "partially_reversed"].includes(
+                        selectedComplaint.penaltyStatus
+                      ) && (
                       <VStack align="stretch" spacing={2.5} mt={3} pt={3} borderTop="1px dashed" borderColor="purple.300">
                         <Text fontSize="xs" fontWeight="700" color="purple.900">
                           Recommend Penalty Reversal
@@ -1888,7 +2456,7 @@ export default function ComplaintManagement() {
                       </Alert>
                     )}
                   </Box>
-                ) : canAdjudicatePenalties ? (
+                ) : canAdjudicatePenalties || isOwner ? (
                   <Box
                     p={4}
                     borderRadius="xl"
@@ -1899,17 +2467,25 @@ export default function ComplaintManagement() {
                     <HStack spacing={2} mb={2}>
                       <Icon as={FaShieldAlt} color="purple.600" />
                       <Text fontSize="xs" fontWeight="800" color="purple.800" textTransform="uppercase">
-                        Recommend Technician Penalty
+                        {isOwner ? "Apply Technician Penalty" : "Recommend Technician Penalty"}
                       </Text>
                     </HStack>
                     <Text fontSize="2xs" color="gray.600" mb={3}>
-                      Recommend an infraction fine against the technician for district adjudication.
+                      {isOwner
+                        ? "Apply an infraction fine directly, or ask an Admin to recommend one first."
+                        : "Recommend an infraction fine against the technician for district adjudication."}
                     </Text>
                     <VStack align="stretch" spacing={2.5}>
                       <Input
                         size="sm"
                         type="number"
-                        placeholder="Penalty Amount in ₹ (e.g. 150)"
+                        placeholder={
+                          isOwner && selectedComplaint?.defaults?.penaltyAmountPaise
+                            ? `Penalty amount in ₹ (default ${formatINR(
+                                selectedComplaint.defaults.penaltyAmountPaise / 100
+                              )})`
+                            : "Penalty Amount in ₹ (e.g. 150)"
+                        }
                         value={penaltyAmount}
                         onChange={(e) => setPenaltyAmount(e.target.value)}
                         borderRadius="md"
@@ -1917,9 +2493,17 @@ export default function ComplaintManagement() {
                       />
                       <Textarea
                         size="sm"
-                        placeholder="Reason / violation description..."
-                        value={penaltyReason}
-                        onChange={(e) => setPenaltyReason(e.target.value)}
+                        placeholder={
+                          isOwner
+                            ? "Reason for applying this penalty..."
+                            : "Reason / violation description..."
+                        }
+                        value={isOwner ? penaltyNote : penaltyReason}
+                        onChange={(e) =>
+                          isOwner
+                            ? setPenaltyNote(e.target.value)
+                            : setPenaltyReason(e.target.value)
+                        }
                         borderRadius="md"
                         bg={isDark ? "gray.900" : "white"}
                       />
@@ -1928,9 +2512,9 @@ export default function ComplaintManagement() {
                         colorScheme="purple"
                         borderRadius="md"
                         isLoading={isSubmitting}
-                        onClick={handleRecommendPenalty}
+                        onClick={isOwner ? handleApplyPenaltyDirect : handleRecommendPenalty}
                       >
-                        Recommend Penalty
+                        {isOwner ? "Apply Penalty Now" : "Recommend Penalty"}
                       </Button>
                     </VStack>
                   </Box>
@@ -2004,26 +2588,30 @@ export default function ComplaintManagement() {
                             flex={1}
                             size="sm"
                             colorScheme="teal"
+                            variant="outline"
                             borderRadius="md"
                             isLoading={isSubmitting}
-                            onClick={() => handleExecuteStatusUpdate("resolved_no_refund", false)}
+                            onClick={() => handleExecuteStatusUpdate("resolved_no_refund")}
                           >
                             Resolve (No Refund)
                           </Button>
 
-                          {isOwner ? (
+                          {canRecordManualRefund ? (
                             <Button
                               flex={1}
                               size="sm"
                               colorScheme="green"
                               borderRadius="md"
-                              isLoading={isSubmitting}
-                              onClick={() => handleExecuteStatusUpdate("resolved_refunded", true)}
+                              leftIcon={<FaMoneyBillWave size={12} />}
+                              onClick={openManualRefundModal}
                             >
-                              Resolve &amp; Refund
+                              Record Manual Refund
                             </Button>
                           ) : (
-                            <Tooltip label="Owner access required for customer refunds" hasArrow>
+                            <Tooltip
+                              label="Owner or an admin with 'record manual refund' permission can record customer transfers"
+                              hasArrow
+                            >
                               <Button
                                 flex={1}
                                 size="sm"
@@ -2032,7 +2620,7 @@ export default function ComplaintManagement() {
                                 borderRadius="md"
                                 isDisabled
                               >
-                                Refund (Owner Only)
+                                Refund (Restricted)
                               </Button>
                             </Tooltip>
                           )}
@@ -2053,6 +2641,138 @@ export default function ComplaintManagement() {
                     </VStack>
                   </Box>
                 )}
+
+                {/* Case Lifecycle Actions */}
+                {canManageComplaints && (
+                  <Box
+                    p={4}
+                    borderRadius="xl"
+                    bg={isDark ? "gray.800" : "gray.50"}
+                    border="1px solid"
+                    borderColor={isDark ? "gray.700" : "gray.200"}
+                  >
+                    <Text fontSize="xs" fontWeight="800" color="gray.500" textTransform="uppercase" mb={2}>
+                      Case Lifecycle &amp; Notes
+                    </Text>
+                    <VStack spacing={2.5} align="stretch">
+                      <Textarea
+                        size="sm"
+                        placeholder="Internal note, information request, appeal or reopen reason..."
+                        value={resolutionNote}
+                        onChange={(e) => setResolutionNote(e.target.value)}
+                        borderRadius="md"
+                        rows={2}
+                      />
+                      <HStack spacing={2} flexWrap="wrap">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          colorScheme="blue"
+                          borderRadius="md"
+                          isLoading={isSubmitting}
+                          onClick={handleAddInternalNote}
+                        >
+                          Add Internal Note
+                        </Button>
+                        {["open", "under_review"].includes(selectedComplaint.status) && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            colorScheme="orange"
+                            borderRadius="md"
+                            isLoading={isSubmitting}
+                            onClick={handleRequestInfo}
+                          >
+                            Request More Info
+                          </Button>
+                        )}
+                      </HStack>
+
+                      {adminTeam.length > 0 && (
+                        <HStack spacing={2}>
+                          <Select
+                            size="sm"
+                            placeholder="Assign to team member..."
+                            value={assignedAdminId}
+                            onChange={(e) => setAssignedAdminId(e.target.value)}
+                            borderRadius="md"
+                            flex="1"
+                          >
+                            {adminTeam.map((member) => {
+                              const memberId = member._id || member.id;
+                              const name =
+                                `${member.fname || ""} ${member.lname || ""}`.trim() ||
+                                member.email ||
+                                member.mobileNumber ||
+                                "Team member";
+                              return (
+                                <option key={memberId} value={memberId}>
+                                  {name} ({member.role})
+                                </option>
+                              );
+                            })}
+                          </Select>
+                          <Button
+                            size="sm"
+                            colorScheme="blue"
+                            borderRadius="md"
+                            isLoading={isSubmitting}
+                            onClick={handleAssignComplaint}
+                          >
+                            Assign
+                          </Button>
+                        </HStack>
+                      )}
+
+                      {selectedComplaint.appeal?.status === "pending" && isOwner && (
+                        <Box pt={2} borderTop="1px dashed" borderColor="gray.300">
+                          <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={2}>
+                            Pending appeal: {selectedComplaint.appeal.reason || "No reason provided"}
+                          </Text>
+                          <HStack spacing={2}>
+                            <Button
+                              flex={1}
+                              size="sm"
+                              colorScheme="green"
+                              borderRadius="md"
+                              isLoading={isSubmitting}
+                              onClick={() => handleDecideAppeal("approved")}
+                            >
+                              Approve Appeal &amp; Reopen
+                            </Button>
+                            <Button
+                              flex={1}
+                              size="sm"
+                              colorScheme="red"
+                              variant="outline"
+                              borderRadius="md"
+                              isLoading={isSubmitting}
+                              onClick={() => handleDecideAppeal("rejected")}
+                            >
+                              Reject Appeal
+                            </Button>
+                          </HStack>
+                        </Box>
+                      )}
+
+                      {isOwner &&
+                        ["resolved_refunded", "resolved_no_refund", "withdrawn", "expired"].includes(
+                          selectedComplaint.status
+                        ) && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            colorScheme="purple"
+                            borderRadius="md"
+                            isLoading={isSubmitting}
+                            onClick={handleReopenComplaint}
+                          >
+                            Reopen Complaint
+                          </Button>
+                        )}
+                    </VStack>
+                  </Box>
+                )}
               </VStack>
             ) : null}
           </DrawerBody>
@@ -2064,6 +2784,232 @@ export default function ComplaintManagement() {
           </DrawerFooter>
         </DrawerContent>
       </Drawer>
+
+      {/* ================= MANUAL REFUND MODAL ================= */}
+      <Modal
+        isOpen={isRefundModalOpen}
+        onClose={() => setIsRefundModalOpen(false)}
+        size="xl"
+        isCentered
+      >
+        <ModalOverlay />
+        <ModalContent bg={isDark ? "gray.900" : "white"} borderRadius="16px">
+          <ModalHeader>
+            <HStack spacing={2}>
+              <Icon as={FaMoneyBillWave} color="green.500" />
+              <Text>Record Manual Refund</Text>
+            </HStack>
+            <Text fontSize="xs" fontWeight="normal" color="gray.500" mt={1}>
+              Transfer the refund to the customer, then record the UTR. The complaint resolves
+              automatically only after the transfer is recorded.
+            </Text>
+          </ModalHeader>
+          <ModalCloseButton />
+          <ModalBody>
+            <VStack spacing={3} align="stretch">
+              <Alert status="info" borderRadius="md" py={2}>
+                <AlertIcon />
+                <Text fontSize="xs">
+                  This creates a manual bank/UPI payout, bypasses Razorpay, and records the
+                  transfer in one step. Use the exact amount and UTR from your bank statement.
+                </Text>
+              </Alert>
+
+              <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
+                <Box>
+                  <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                    Refund Amount (₹) *
+                  </Text>
+                  <Input
+                    size="sm"
+                    type="number"
+                    min="1"
+                    value={refundForm.amount}
+                    onChange={(e) => updateRefundForm("amount", e.target.value)}
+                    borderRadius="md"
+                  />
+                </Box>
+                <Box>
+                  <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                    Fault Party
+                  </Text>
+                  <Select
+                    size="sm"
+                    value={refundForm.faultParty}
+                    onChange={(e) => updateRefundForm("faultParty", e.target.value)}
+                    borderRadius="md"
+                  >
+                    <option value="technician">Technician</option>
+                    <option value="customer">Customer</option>
+                    <option value="company">Platform / Company</option>
+                    <option value="shared">Shared</option>
+                  </Select>
+                </Box>
+              </SimpleGrid>
+
+              <Divider />
+
+              <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
+                <Box>
+                  <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                    Destination Type
+                  </Text>
+                  <Select
+                    size="sm"
+                    value={refundForm.destinationType}
+                    onChange={(e) => updateRefundForm("destinationType", e.target.value)}
+                    borderRadius="md"
+                  >
+                    <option value="bank">Bank Account</option>
+                    <option value="upi">UPI ID</option>
+                  </Select>
+                </Box>
+                <Box>
+                  <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                    Transfer Mode
+                  </Text>
+                  <Select
+                    size="sm"
+                    value={refundForm.payoutMode}
+                    onChange={(e) => updateRefundForm("payoutMode", e.target.value)}
+                    borderRadius="md"
+                  >
+                    <option value="NEFT">NEFT</option>
+                    <option value="IMPS">IMPS</option>
+                    <option value="RTGS">RTGS</option>
+                    <option value="UPI">UPI</option>
+                  </Select>
+                </Box>
+              </SimpleGrid>
+
+              {refundForm.destinationType === "bank" ? (
+                <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
+                  <Box>
+                    <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                      Account Holder Name *
+                    </Text>
+                    <Input
+                      size="sm"
+                      value={refundForm.accountName}
+                      onChange={(e) => updateRefundForm("accountName", e.target.value)}
+                      borderRadius="md"
+                    />
+                  </Box>
+                  <Box>
+                    <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                      Account Number *
+                    </Text>
+                    <Input
+                      size="sm"
+                      value={refundForm.accountNumber}
+                      onChange={(e) => updateRefundForm("accountNumber", e.target.value)}
+                      borderRadius="md"
+                    />
+                  </Box>
+                  <Box>
+                    <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                      IFSC Code *
+                    </Text>
+                    <Input
+                      size="sm"
+                      value={refundForm.ifscCode}
+                      onChange={(e) => updateRefundForm("ifscCode", e.target.value.toUpperCase())}
+                      borderRadius="md"
+                    />
+                  </Box>
+                </SimpleGrid>
+              ) : (
+                <Box>
+                  <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                    Customer UPI ID *
+                  </Text>
+                  <Input
+                    size="sm"
+                    placeholder="name@bank"
+                    value={refundForm.vpa}
+                    onChange={(e) => updateRefundForm("vpa", e.target.value)}
+                    borderRadius="md"
+                  />
+                </Box>
+              )}
+
+              <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
+                <Box>
+                  <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                    UTR / Transaction Reference *
+                  </Text>
+                  <Input
+                    size="sm"
+                    value={refundForm.utr}
+                    onChange={(e) =>
+                      updateRefundForm("utr", e.target.value.toUpperCase())
+                    }
+                    borderRadius="md"
+                    fontFamily="mono"
+                  />
+                </Box>
+                <Box>
+                  <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                    Transfer Date
+                  </Text>
+                  <Input
+                    size="sm"
+                    type="date"
+                    value={refundForm.transferDate}
+                    onChange={(e) => updateRefundForm("transferDate", e.target.value)}
+                    borderRadius="md"
+                  />
+                </Box>
+              </SimpleGrid>
+
+              <Box>
+                <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                  Transfer Proof URL *
+                </Text>
+                <Input
+                  size="sm"
+                  placeholder="https://... receipt or screenshot"
+                  value={refundForm.proofUrl}
+                  onChange={(e) => updateRefundForm("proofUrl", e.target.value)}
+                  borderRadius="md"
+                />
+              </Box>
+
+              <Box>
+                <Text fontSize="2xs" fontWeight="700" color="gray.500" mb={1}>
+                  Note
+                </Text>
+                <Textarea
+                  size="sm"
+                  value={refundForm.note}
+                  onChange={(e) => updateRefundForm("note", e.target.value)}
+                  borderRadius="md"
+                  rows={2}
+                />
+              </Box>
+            </VStack>
+          </ModalBody>
+          <ModalFooter gap={2}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setIsRefundModalOpen(false)}
+              borderRadius="8px"
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              colorScheme="green"
+              borderRadius="8px"
+              isLoading={isRefundSubmitting}
+              onClick={handleRecordManualRefund}
+            >
+              Record Transfer &amp; Resolve
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
 
       {/* ================= EVIDENCE IMAGE ZOOM MODAL ================= */}
       <Modal isOpen={!!previewImage} onClose={() => setPreviewImage(null)} size="2xl">
