@@ -34,14 +34,9 @@ target/
 # ------------------------------------------------------------------------------
 # Environment & Secret Configuration
 # ------------------------------------------------------------------------------
+# Ignore dotenv files; keep safe templates available to the repository.
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-.env.*.local
 .env.*
-tests/.env
 !.env.example
 !.env.template
 public/env-config.js
