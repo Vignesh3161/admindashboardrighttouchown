@@ -565,6 +565,20 @@ const getTechnicianApprovedDistrictNames = (tech, masterDistricts = []) =>
 const hasApprovedDistrictCoverage = (tech, masterDistricts = []) =>
   getTechnicianApprovedDistricts(tech, masterDistricts).length > 0;
 
+// True when the technician has pushed a GPS fix recently enough to be tracked
+// live. Mirrors the backend freshness window so the badge never disagrees with
+// dispatch eligibility.
+const isGpsFresh = (tech, windowMs = 5 * 60 * 1000) => {
+  const ts =
+    tech?.locationUpdatedAt ||
+    tech?.lastLocationUpdate ||
+    tech?.availability?.lastLocationUpdate;
+  if (!ts) return false;
+  const ms = new Date(ts).getTime();
+  if (!Number.isFinite(ms)) return false;
+  return Date.now() - ms <= windowMs;
+};
+
 // Helper to resolve technician registration district safely. This is location
 // metadata only and never grants dispatch coverage.
 const getTechnicianDistrict = (tech, masterDistricts = []) => {
@@ -2095,6 +2109,23 @@ function AdminManagement() {
                               variant="subtle"
                               flexShrink={0}
                               showDot
+                            />
+                          )}
+                          {tech.availability?.isOnline && isGpsFresh(tech) && (
+                            <StatusBadge
+                              colorScheme="blue"
+                              label="GPS live"
+                              variant="subtle"
+                              flexShrink={0}
+                              showDot
+                            />
+                          )}
+                          {tech.availability?.isOnline && !isGpsFresh(tech) && (
+                            <StatusBadge
+                              colorScheme="orange"
+                              label="GPS stale"
+                              variant="subtle"
+                              flexShrink={0}
                             />
                           )}
                         </Flex>

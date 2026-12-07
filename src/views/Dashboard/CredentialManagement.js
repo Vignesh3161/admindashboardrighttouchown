@@ -263,8 +263,8 @@ export default function CredentialManagement() {
     setFormError("");
   };
 
-  const openCreate = () => {
-    setForm(createEmptyForm());
+  const openCreate = (role = "Admin") => {
+    setForm({ ...createEmptyForm(), role });
     setCreatePreset("full_district");
     setCreateStep(1);
     setShowPassword(false);
@@ -700,10 +700,19 @@ export default function CredentialManagement() {
               <Button
                 leftIcon={<AddIcon />}
                 size="sm"
+                variant="outline"
+                colorScheme="purple"
+                onClick={() => openCreate("Owner")}
+              >
+                Add Owner
+              </Button>
+              <Button
+                leftIcon={<AddIcon />}
+                size="sm"
                 bg={BRAND}
                 color="white"
                 _hover={{ bg: "#006f6f" }}
-                onClick={openCreate}
+                onClick={() => openCreate()}
               >
                 Create Credential
               </Button>
@@ -1131,7 +1140,7 @@ export default function CredentialManagement() {
       <AppModal
         isOpen={createOpen}
         onClose={closeCreate}
-        title="Create Credential"
+        title={form.role === "Owner" ? "Add Owner" : "Create Credential"}
         subtitle={
           form.role === "Admin"
             ? "Step-by-step account setup with district and screen access."

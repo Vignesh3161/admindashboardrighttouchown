@@ -85,6 +85,25 @@ import {
 import { getKYCFullPII } from "views/utils/axiosInstance";
 import WorkStatusPrerequisitesModal, { evaluateWorkStatusEligibility } from "./WorkStatusPrerequisitesModal";
 
+// Defense-in-depth masking for banking identifiers. The backend already masks
+// these for non-Owners, but masking in the view guarantees an Admin can never
+// render full values even if an older API build responds with plaintext.
+const maskIfscValue = (value) => {
+  if (!value) return value;
+  const s = String(value);
+  return s.length < 8 ? "XXXXXX" : `${s.slice(0, 4)}******`;
+};
+
+const maskUpiValue = (value) => {
+  if (!value) return value;
+  const s = String(value);
+  const at = s.indexOf("@");
+  if (at <= 0) return s;
+  const local = s.slice(0, at);
+  if (local.length <= 2) return `**${s.slice(at)}`;
+  return `${local.slice(0, 2)}${"*".repeat(local.length - 2)}${s.slice(at)}`;
+};
+
 export default function TechnicianDetailsDrawer({
   isOpen,
   onClose,
@@ -443,6 +462,11 @@ export default function TechnicianDetailsDrawer({
   const allowVerifyKyc = isOwner || canVerifyKyc;
   const allowManageTraining = isOwner || canManageTraining;
 
+  // Banking details (account number / IFSC / UPI) are Owner-only. Admins see
+  // masked values and cannot edit or approve bank data.
+  const canViewFullBank = Boolean(isOwner);
+  const canReviewBank = Boolean(isOwner);
+
   // --- Inline Work Status Handler ---
   const handleSetWorkStatusAction = async (newStatus) => {
     if (!allowWorkStatus) {
@@ -614,6 +638,16 @@ export default function TechnicianDetailsDrawer({
 
   // --- Inline Bank Handlers ---
   const handleSaveBankNumbers = async () => {
+    if (!canReviewBank) {
+      toast({
+        title: "Owner access required",
+        description: "Only Owners can edit technician bank details.",
+        status: "warning",
+        duration: 3000,
+        isClosable: true,
+      });
+      return;
+    }
     setSavingBankEdit(true);
     try {
       await dispatch(editTechnicianBank({ id: selectedTechnician._id, body: bankEditForm })).unwrap();
@@ -634,6 +668,16 @@ export default function TechnicianDetailsDrawer({
   };
 
   const handleVerifyBankDecision = async (verified) => {
+    if (!canReviewBank) {
+      toast({
+        title: "Owner access required",
+        description: "Only Owners can approve or reject technician bank details.",
+        status: "warning",
+        duration: 3000,
+        isClosable: true,
+      });
+      return;
+    }
     if (!verified && (!bankRejectionReason || bankRejectionReason.trim() === "")) {
       return toast({
         title: "Rejection Reason Required",
@@ -2111,30 +2155,31 @@ export default function TechnicianDetailsDrawer({
                       </Box>
 
                       <HStack spacing={2}>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          leftIcon={isUnmaskedPII ? <FaLock /> : <FaUnlock />}
-                          colorScheme={isUnmaskedPII ? "purple" : "gray"}
-                          onClick={handleToggleUnmaskedPII}
-                          isLoading={kycLoading}
-                        >
-                          {isUnmaskedPII ? "Mask Details" : "Unmask Bank Details"}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          colorScheme="teal"
-                          leftIcon={<FaEdit />}
-                          onClick={() => setIsEditingBank(!isEditingBank)}
-                        >
-                          {isEditingBank ? "Cancel Edit" : "Edit Bank Details"}
-                        </Button>
+                        {canViewFullBank ? (
+                          <Badge colorScheme="purple" variant="subtle" px={2} py={1} borderRadius="md">
+                            Owner · Full bank access
+                          </Badge>
+                        ) : (
+                          <Badge colorScheme="gray" variant="subtle" px={2} py={1} borderRadius="md">
+                            Masked · Owner only
+                          </Badge>
+                        )}
+                        {canReviewBank && (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            colorScheme="teal"
+                            leftIcon={<FaEdit />}
+                            onClick={() => setIsEditingBank(!isEditingBank)}
+                          >
+                            {isEditingBank ? "Cancel Edit" : "Edit Bank Details"}
+                          </Button>
+                        )}
                       </HStack>
                     </Flex>
 
                     {/* Inline Edit Form for Bank Details */}
-                    {isEditingBank ? (
+                    {canReviewBank && isEditingBank ? (
                       <Box p={3.5} mb={3.5} bg="orange.50" borderRadius="10px" border="1px solid" borderColor="orange.200">
                         <Text fontSize="xs" fontWeight="bold" color="orange.900" mb={2}>
                           Edit Technician Bank & Payout Details:
@@ -2231,7 +2276,7 @@ export default function TechnicianDetailsDrawer({
                                     onClick={() => {
                                       const raw = String(bankDetails.accountNumber || "");
                                       const clean = raw.replace(/\s/g, "");
-                                      handleCopy(isUnmaskedPII ? clean : clean.slice(-4), "account");
+                                      handleCopy(canViewFullBank ? clean : clean.slice(-4), "account");
                                     }}
                                     aria-label="Copy Account Number"
                                   />
@@ -2244,13 +2289,13 @@ export default function TechnicianDetailsDrawer({
                                 if (!raw) return "N/A";
                                 const isHash = raw.length === 64 && /^[a-f0-9]{64}$/i.test(raw);
                                 if (isHash) {
-                                  return isUnmaskedPII ? (
+                                  return canViewFullBank ? (
                                     <Badge colorScheme="red" fontSize="3xs">Plaintext Required (Re-enter)</Badge>
                                   ) : (
                                     `•••• •••• ${raw.slice(-4)}`
                                   );
                                 }
-                                if (isUnmaskedPII) {
+                                if (canViewFullBank) {
                                   const clean = raw.replace(/\D/g, "");
                                   return clean.length >= 8 ? clean.replace(/(\d{4})/g, "$1 ").trim() : raw;
                                 }
@@ -2262,7 +2307,9 @@ export default function TechnicianDetailsDrawer({
                           <Box p={3} bg="gray.50" borderRadius="8px" border="1px solid" borderColor="gray.100">
                             <Text color="gray.500" fontWeight="medium">IFSC Code</Text>
                             <Text fontWeight="bold" fontFamily="monospace" color="gray.800" mt={0.5}>
-                              {bankDetails.ifscCode || "N/A"}
+                              {canViewFullBank
+                                ? bankDetails.ifscCode || "N/A"
+                                : maskIfscValue(bankDetails.ifscCode) || "N/A"}
                             </Text>
                           </Box>
 
@@ -2276,7 +2323,7 @@ export default function TechnicianDetailsDrawer({
                           <Box p={3} bg="gray.50" borderRadius="8px" border="1px solid" borderColor="gray.100">
                             <Flex justify="space-between" align="center">
                               <Text color="gray.500" fontWeight="medium">UPI ID (VPA)</Text>
-                              {bankDetails.upiId && (
+                              {bankDetails.upiId && canViewFullBank && (
                                 <Tooltip label={copiedUpi ? "Copied!" : "Copy UPI"} hasArrow>
                                   <IconButton
                                     size="2xs"
@@ -2290,7 +2337,9 @@ export default function TechnicianDetailsDrawer({
                               )}
                             </Flex>
                             <Text fontWeight="bold" color="gray.800" wordBreak="break-all" mt={0.5}>
-                              {bankDetails.upiId || "N/A"}
+                              {canViewFullBank
+                                ? bankDetails.upiId || "N/A"
+                                : maskUpiValue(bankDetails.upiId) || "N/A"}
                             </Text>
                           </Box>
                         </SimpleGrid>
@@ -2339,7 +2388,7 @@ export default function TechnicianDetailsDrawer({
                             </Button>
                           </HStack>
                         </Box>
-                      ) : allowVerifyKyc ? (
+                      ) : canReviewBank ? (
                         <Flex justify="space-between" align="center" flexWrap="wrap" gap={2}>
                           <Button
                             size="sm"

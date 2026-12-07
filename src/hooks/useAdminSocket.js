@@ -22,7 +22,7 @@ import {
 } from "store/slices/notificationsSlice";
 import { getToken, getRefreshToken, handleSessionExpiry } from "views/utils/axiosInstance";
 import { refreshSession } from "views/utils/tokenRefresh";
-import { resolveApiOrigin } from "config/apiConfig";
+import { resolveSocketUrl } from "config/apiConfig";
 
 export const ADMIN_SOCKET_STATUS_EVENT = "rt:socket_status";
 export const ADMIN_PRODUCT_FLOW_EVENT = "admin_product_flow_updated";
@@ -83,7 +83,10 @@ const DISPATCH_EVENTS = [
 
 const TECHNICIAN_EVENTS = [
   "technician:changed",
+  "technician:profile_updated",
   "technician:skills_updated",
+  "technician:location_update",
+  "technician:offline",
   "permission_status_changed",
 ];
 
@@ -148,7 +151,7 @@ export const useAdminSocket = () => {
 
     dispatch(setSocketStatus("connecting"));
 
-    const socket = io(resolveApiOrigin(), {
+    const socket = io(resolveSocketUrl(), {
       transports: ["websocket", "polling"],
       auth: { token },
       reconnection: true,

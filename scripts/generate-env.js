@@ -2,40 +2,50 @@ const fs = require("fs");
 const path = require("path");
 const dotenv = require("dotenv");
 
-// Load .env files with appropriate priority
+// Generates public/env-config.js (and build/env-config.js when build exists)
+// strictly from OS environment + .env* files using Create React App precedence.
 const projectRoot = path.resolve(__dirname, "..");
 const isProduction =
   process.env.NODE_ENV === "production" ||
   process.argv.includes("production") ||
   process.argv.includes("build");
 
-// Read .env.production first if in production mode, then fallback to .env
-if (isProduction && fs.existsSync(path.join(projectRoot, ".env.production"))) {
-  dotenv.config({ path: path.join(projectRoot, ".env.production") });
-}
-if (fs.existsSync(path.join(projectRoot, ".env"))) {
-  dotenv.config({ path: path.join(projectRoot, ".env") });
+const mode = isProduction ? "production" : process.env.NODE_ENV || "development";
+
+// Ordered highest -> lowest priority because dotenv does not overwrite already-set keys
+const envFiles = [
+  `.env.${mode}.local`,
+  mode !== "test" ? ".env.local" : null,
+  `.env.${mode}`,
+  ".env",
+].filter(Boolean);
+
+for (const fileName of envFiles) {
+  const fullPath = path.join(projectRoot, fileName);
+  if (fs.existsSync(fullPath)) {
+    dotenv.config({ path: fullPath });
+  }
 }
 
-// Gather all REACT_APP_* variables from process.env
+// Gather all REACT_APP_* variables purely from env (no hardcoded backend URLs in code)
 const envConfig = {};
 for (const key of Object.keys(process.env)) {
   if (key.startsWith("REACT_APP_")) {
-    envConfig[key] = process.env[key];
+    const val = String(process.env[key] ?? "").trim();
+    if (val) {
+      envConfig[key] = val;
+    }
   }
 }
 
-// If REACT_APP_API_BASE_URL is not set and we are in production, provide default Render backend URL
 if (!envConfig.REACT_APP_API_BASE_URL) {
-  if (isProduction) {
-    envConfig.REACT_APP_API_BASE_URL = "https://righttouch-backend-fn9z.onrender.com";
-  } else {
-    envConfig.REACT_APP_API_BASE_URL = "http://13.206.118.180:7372";
-  }
+  console.warn(
+    `[generate-env] Warning: REACT_APP_API_BASE_URL is not set in ${envFiles.join(" / ")} or environment. Frontend will default to window.location.origin.`
+  );
 }
 
-const fileContent = `// Auto-generated runtime environment configuration
-// This file is dynamically updated on server startup and build.
+const fileContent = `// Auto-generated runtime environment configuration from .env / environment variables.
+// Edit .env (dev) or .env.production / host env vars (production) instead of modifying code.
 window.__ENV__ = Object.assign(window.__ENV__ || {}, ${JSON.stringify(
   envConfig,
   null,
@@ -43,10 +53,7 @@ window.__ENV__ = Object.assign(window.__ENV__ || {}, ${JSON.stringify(
 )});
 `;
 
-const targets = [
-  path.join(projectRoot, "public", "env-config.js"),
-];
-
+const targets = [path.join(projectRoot, "public", "env-config.js")];
 if (fs.existsSync(path.join(projectRoot, "build"))) {
   targets.push(path.join(projectRoot, "build", "env-config.js"));
 }
@@ -55,7 +62,9 @@ for (const target of targets) {
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, fileContent, "utf8");
-    console.log(`[generate-env] Successfully wrote runtime config to ${path.relative(projectRoot, target)}`);
+    console.log(
+      `[generate-env] Wrote runtime config to ${path.relative(projectRoot, target)} (${mode})`
+    );
   } catch (err) {
     console.error(`[generate-env] Error writing to ${target}:`, err.message);
   }
@@ -70,4 +79,8 @@ if (fs.existsSync(serveJsonSrc) && fs.existsSync(path.join(projectRoot, "build")
   } catch (err) {}
 }
 
-console.log(`[generate-env] Active REACT_APP_API_BASE_URL: ${envConfig.REACT_APP_API_BASE_URL}`);
+console.log(
+  `[generate-env] Active REACT_APP_API_BASE_URL: ${
+    envConfig.REACT_APP_API_BASE_URL || "(not set — using browser origin)"
+  }`
+);
